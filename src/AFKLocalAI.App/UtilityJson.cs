@@ -7,7 +7,11 @@ public sealed record UtilityGpu(string Name, long? VramBytes);
 public sealed record UtilityModel(
     string Tag, string Verdict, string Reason, string? Purpose, string? Quantization,
     long? WeightsBytes, long? KvBytes, string? KvSource, long? VramRequiredBytes,
-    int Context, bool Installed, bool Configured, bool? Loaded);
+    int Context, bool Installed, bool Configured, bool? Loaded)
+{
+    public int? EstimatedGpuContext { get; init; }
+    public bool ModelContextLimitKnown { get; init; }
+}
 public sealed record UtilityRecommendation(string Model, string Basis, string Source, int Context);
 public sealed record UtilitySetupPlan(string Model, string Basis, string Source, int Context);
 public sealed record UtilitySelection(
@@ -48,12 +52,17 @@ public static class UtilityJson
         {
             var tag = Text(row, "model");
             if (tag is null || !ModelTag.IsMatch(tag)) throw new InvalidDataException("Invalid Utility model name.");
+            var gpuContext = Context(row, "estimated_gpu_context");
             models.Add(new UtilityModel(
                 tag, Text(row, "verdict") ?? "Unknown", Text(row, "reason") ?? "No fit evidence is available.",
                 Text(row, "purpose"), Text(row, "quantization"),
                 Integer(row, "weights_bytes"), Integer(row, "kv_bytes"), Text(row, "kv_source"),
                 Integer(row, "vram_required_bytes"), Context(row, "context") ?? 0,
-                Flag(row, "installed") == true, Flag(row, "configured") == true, Flag(row, "loaded")));
+                Flag(row, "installed") == true, Flag(row, "configured") == true, Flag(row, "loaded"))
+            {
+                EstimatedGpuContext = gpuContext is { } estimate && estimate % 1024 == 0 ? estimate : null,
+                ModelContextLimitKnown = Flag(row, "model_context_limit_known") == true,
+            });
         }
         UtilityRecommendation? recommendation = null;
         if (TryObj(root, "recommendation", out var rec))

@@ -133,6 +133,7 @@ public sealed class ModelsFitPage : UserControl
         UtilityViewParts.Add(stack, _installedHeading);
         _models.Columns.Add("Model", 350);
         _models.Columns.Add("Fit at 8K", 125);
+        _models.Columns.Add("GPU context", 110);
         _models.Columns.Add("Size", 90);
         _models.Columns.Add("State", 125);
         var rowHeight = LogicalToDeviceUnits(32);
@@ -188,17 +189,19 @@ public sealed class ModelsFitPage : UserControl
 
     private void ResizeModelColumns()
     {
-        if (_models.Columns.Count != 4) return;
+        if (_models.Columns.Count != 5) return;
         // Keep the state columns readable while giving long local model names
         // room at the minimum window width.
-        var fit = LogicalToDeviceUnits(95);
+        var fit = LogicalToDeviceUnits(110);
+        var ceiling = LogicalToDeviceUnits(106);
         var size = LogicalToDeviceUnits(70);
         var state = LogicalToDeviceUnits(90);
         _models.Columns[1].Width = fit;
-        _models.Columns[2].Width = size;
-        _models.Columns[3].Width = state;
-        _models.Columns[0].Width = Math.Max(LogicalToDeviceUnits(260),
-            _models.ClientSize.Width - fit - size - state - LogicalToDeviceUnits(4));
+        _models.Columns[2].Width = ceiling;
+        _models.Columns[3].Width = size;
+        _models.Columns[4].Width = state;
+        _models.Columns[0].Width = Math.Max(LogicalToDeviceUnits(180),
+            _models.ClientSize.Width - fit - ceiling - size - state - LogicalToDeviceUnits(4));
     }
 
     private void DrawModelCell(object? sender, DrawListViewSubItemEventArgs e)
@@ -259,13 +262,14 @@ public sealed class ModelsFitPage : UserControl
             ? report.InventoryState == "Fresh"
                 ? "No models are installed. Set up AFK AI to install one."
                 : "The local model service is unavailable. Check again after it starts."
-            : $"{report.Models.Count} installed model{(report.Models.Count == 1 ? "" : "s")}. Fit is estimated, not measured.";
+            : $"{report.Models.Count} installed model{(report.Models.Count == 1 ? "" : "s")}. Fit and GPU context are estimates.";
         _models.Items.Clear();
         foreach (var model in report.Models)
         {
             var state = model.Configured ? "Configured" : model.Loaded == true ? "Loaded" : "Installed";
+            var gpuContext = model.EstimatedGpuContext is { } ceiling ? $"Up to {UtilityViewParts.Context(ceiling)}" : "—";
             var item = new ListViewItem(new[] { model.Tag, model.Verdict,
-                UtilityViewParts.Gib(model.WeightsBytes), state }) { Tag = model.Tag, ImageIndex = 0 };
+                gpuContext, UtilityViewParts.Gib(model.WeightsBytes), state }) { Tag = model.Tag, ImageIndex = 0 };
             _models.Items.Add(item);
         }
         _models.Height = LogicalToDeviceUnits(Math.Clamp(32 + _models.Items.Count * 32, 96, 260));
@@ -299,6 +303,12 @@ public sealed class ModelsFitPage : UserControl
                 ? $"{setupPlan.Model} is a hardware-based setup choice at {UtilityViewParts.Context(setupPlan.Context)}. Setup checks again before downloading."
                 : "Select an installed model to inspect its fit evidence."
             : model.Reason;
+        if (model?.EstimatedGpuContext is { } gpuContext)
+        {
+            var limit = model.ModelContextLimitKnown ? "Includes the reported model limit." :
+                "Memory estimate only. The model limit is unknown.";
+            _detailReason.Text += $"\r\nEstimated GPU context up to {UtilityViewParts.Context(gpuContext)}. {limit}";
+        }
         _detail.Text = model is null ? "" :
             $"Weights           {UtilityViewParts.Gib(model.WeightsBytes)}  ·  Quantization {model.Quantization ?? "Unknown"}\r\n" +
             $"Context           {UtilityViewParts.Context(model.Context)}  ·  KV cache {UtilityViewParts.Gib(model.KvBytes)} ({model.KvSource ?? "unknown"})\r\n" +

@@ -44,6 +44,45 @@ def test_exact_local_size_overrides_parameter_heuristic_and_context_changes_fit(
     assert at_64k["models"][0]["verdict"] == "RAM-assisted"
 
 
+def test_vram_context_ceiling_identifies_the_last_estimated_gpu_fit():
+    model = _model()
+    row = build_report(_pc(), [model], None, {}, context=65_536)["models"][0]
+    assert row["estimated_gpu_context"] == 36 * 1024
+    assert row["model_context_limit_known"] is True
+    assert build_report(_pc(), [model], None, {}, context=36 * 1024)["models"][0][
+        "verdict"
+    ] == "Fits"
+    assert build_report(_pc(), [model], None, {}, context=37 * 1024)["models"][0][
+        "verdict"
+    ] == "RAM-assisted"
+
+
+def test_vram_context_ceiling_is_bounded_by_known_model_support():
+    model = replace(_model(), max_context=18 * 1024 + 900)
+    row = build_report(_pc(), [model], None, {}, context=8192)["models"][0]
+    assert row["estimated_gpu_context"] == 18 * 1024
+    assert row["model_context_limit_known"] is True
+
+
+def test_vram_context_ceiling_distinguishes_memory_only_and_insufficient_evidence():
+    model = replace(_model(), max_context=None, kv_bytes_per_token=None)
+    row = build_report(_pc(), [model], None, {}, context=8192)["models"][0]
+    assert row["estimated_gpu_context"] is not None
+    assert row["model_context_limit_known"] is False
+    assert row["kv_source"] == "parameter estimate"
+
+    for unavailable in (
+        replace(model, artifact_bytes=None),
+        replace(model, parameter_count=None),
+        replace(model, artifact_bytes=11 * GIB),
+        replace(model, max_context=512),
+    ):
+        without_fit = build_report(_pc(), [unavailable], None, {}, context=8192)
+        assert without_fit["models"][0]["estimated_gpu_context"] is None
+    without_gpu = build_report(replace(_pc(), gpus=()), [model], None, {}, context=8192)
+    assert without_gpu["models"][0]["estimated_gpu_context"] is None
+
+
 def test_moe_full_weights_must_fit_even_with_only_3b_active():
     moe = replace(
         _model("qwen3.6-35b-a3b:latest"),
