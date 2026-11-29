@@ -15,6 +15,7 @@ from localai.product_config import valid_model_tag
 MAX_BYTES = 2**53 - 1
 MAX_MODELS = 128
 MAX_TREE_ROWS = 4096
+MAX_REPORT_CONTEXT = 1_048_576
 GPU_RESERVE_BYTES = int(VRAM_OVERHEAD_GB * GIB)
 RAM_RESERVE_BYTES = 5 * GIB
 _QUANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
@@ -99,6 +100,19 @@ def _kv(model: ModelProfile, context: int) -> tuple[int | None, str]:
     return None, "unknown"
 
 
+def _gpu_context_ceiling(
+    model: ModelProfile, weights: int | None, gpu_budget: int, maximum: int
+) -> int | None:
+    if weights is None or weights >= gpu_budget:
+        return None
+    # Round up each 1K block of cache to keep a conservative whole-token result.
+    kv_per_block, _ = _kv(model, 1024)
+    if not kv_per_block:
+        return None
+    blocks = min((gpu_budget - weights) // kv_per_block, maximum // 1024)
+    return blocks * 1024 or None
+
+
 def _purpose(model: ModelProfile) -> str:
     label = model.identifier.lower()
     family = (model.family or "").lower()
@@ -133,7 +147,15 @@ def _fit_row(
     )
     demand = weights + kv if weights is not None and kv is not None else None
     maximum = model.max_context
-    if type(maximum) is int and 0 < maximum < context:
+    known_maximum = maximum if type(maximum) is int and maximum > 0 else None
+    ceiling_limit = min(known_maximum or MAX_REPORT_CONTEXT, MAX_REPORT_CONTEXT)
+    purpose = _purpose(model)
+    gpu_context = (
+        _gpu_context_ceiling(model, weights, gpu_budget, ceiling_limit)
+        if purpose != "embedding"
+        else None
+    )
+    if known_maximum is not None and known_maximum < context:
         verdict, reason = "Does not fit", "Requested context exceeds the model maximum."
     elif demand is None or demand > MAX_BYTES:
         verdict = "Unknown"
@@ -171,7 +193,7 @@ def _fit_row(
         "digest": digest,
         "source": "ollama local inventory",
         "family": model.family,
-        "purpose": _purpose(model),
+        "purpose": purpose,
         "parameters": model.parameter_count,
         "quantization": model.quantization,
         "weights_bytes": weights,
@@ -181,6 +203,8 @@ def _fit_row(
         "context": context,
         "kv_bytes": kv,
         "kv_source": kv_source,
+        "estimated_gpu_context": gpu_context,
+        "model_context_limit_known": known_maximum is not None,
         "vram_required_bytes": demand,
         "vram_budget_bytes": gpu_budget or None,
         "ram_budget_bytes": ram_budget,
@@ -205,7 +229,7 @@ def build_report(
     *,
     context: int,
 ) -> dict[str, object]:
-    if not 1024 <= context <= 1_048_576:
+    if not 1024 <= context <= MAX_REPORT_CONTEXT:
         raise ValueError("context is outside the supported report range")
     counts: dict[str, int] = {}
     for model in installed_models[:MAX_MODELS]:

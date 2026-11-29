@@ -182,6 +182,15 @@ try
     Check("utility recommendation remains an estimate", fit.Recommendation?.Source == "rule-based estimate");
     Check("utility selection distinguishes override", fit.Selection.OverrideContext == 4096 && fit.Selection.RecommendedContext is null);
     Check("utility model retains unloaded state", fit.Models[0].Loaded == false && fit.Models[0].Installed);
+    Check("older utility reports retain unknown GPU context", fit.Models[0].EstimatedGpuContext is null);
+    var fitWithCeiling = fitJson.Replace("\"weights_bytes\":", "\"estimated_gpu_context\":36864,\"model_context_limit_known\":true,\"weights_bytes\":");
+    var modelWithCeiling = UtilityJson.ParseReport(fitWithCeiling).Models[0];
+    Check("utility model retains typed context evidence", modelWithCeiling.EstimatedGpuContext == 36864 && modelWithCeiling.ModelContextLimitKnown);
+    foreach (var invalidCeiling in new[] { "36865", "1049600", "\"36864\"" })
+    {
+        var reportWithInvalidCeiling = UtilityJson.ParseReport(fitWithCeiling.Replace("36864", invalidCeiling));
+        Check("utility model rejects malformed GPU context", reportWithInvalidCeiling.Models[0].EstimatedGpuContext is null);
+    }
     var firstRunJson = """{"schema_version":1,"hardware":{},"models":[],"setup_plan":{"model":"qwen3.5:9b","context":32768,"basis":"selected from detected NVIDIA VRAM; setup confirms hardware","source":"installer tier policy"},"runtime":{"inventory_state":"Fresh"}}""";
     var firstRun = UtilityJson.ParseReport(firstRunJson);
     Check("empty inventory exposes the setup model", firstRun.Models.Count == 0 &&
