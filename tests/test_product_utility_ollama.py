@@ -53,6 +53,29 @@ def test_quick_report_uses_three_local_calls_and_exact_installed_bytes():
     assert report["recommendation"]["model"] == "qwen:9b"
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_configured_enrichment_makes_at_most_one_metadata_call(found):
+    calls = []
+
+    def fetch(path, body=None):
+        calls.append((path, body))
+        return {
+            "/api/version": {"version": "0.34.4"},
+            "/api/tags": {"models": [_tag("large:latest"), _tag(), _tag()]},
+            "/api/ps": {"models": []},
+            "/api/show": {"model_info": {"general.architecture": "qwen2"}},
+        }[path]
+
+    product_utility_ollama.collect_local_report(
+        "qwen:9b" if found else "missing:latest",
+        enrich_configured=True,
+        fetch=fetch,
+        hardware_probe=_pc,
+    )
+    metadata_calls = [body for path, body in calls if path == "/api/show"]
+    assert metadata_calls == ([{"model": "qwen:9b"}] if found else [])
+
+
 def test_empty_inventory_shows_existing_setup_tier_choice():
     response = {
         "/api/version": {"version": "0.34.4"},
@@ -228,7 +251,7 @@ def test_enriched_fit_counts_hybrid_state_separately_from_context_cache():
     report = product_utility_ollama.collect_local_report(
         tag,
         context=65_536,
-        enrich=True,
+        enrich_configured=True,
         fetch=lambda path, _: responses[path],
         hardware_probe=_pc,
     )

@@ -213,6 +213,8 @@ try
     Check("unsafe context remains excluded", optimization.Estimates[1].Safe == false);
 
     Check("utility report uses owned bridge", controller.UtilityReport().Arguments.Contains("utility-report") && controller.UtilityReport().FileName == ownedInterpreter);
+    Check("normal utility view requests bounded configured model metadata",
+        controller.UtilityReport().Arguments.Contains("--enrich-configured"));
     Check("measurement requires explicit switch", !controller.UtilityOptimize("qwen:9b").Arguments.Contains("--measure") && controller.UtilityOptimize("qwen:9b", true).Arguments.Contains("--measure"));
     Check("context override requires explicit switch", !controller.UtilityApplyContext("qwen:9b", 8192, false).Arguments.Contains("--override") && controller.UtilityApplyContext("qwen:9b", 8192, true).Arguments.Contains("--override"));
 

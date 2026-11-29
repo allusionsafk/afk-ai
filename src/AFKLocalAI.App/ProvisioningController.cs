@@ -48,7 +48,7 @@ public sealed class ProvisioningController
 
     public ProcessSpec UtilityReport(bool enrich = false) => enrich
         ? Engine("utility-report", "utility-report", "--json", "--enrich")
-        : Engine("utility-report", "utility-report", "--json");
+        : Engine("utility-report", "utility-report", "--json", "--enrich-configured");
 
     public ProcessSpec UtilityOptimize(string model, bool measure = false) => measure
         ? Engine("utility-optimize", "utility-optimize", "--model", model, "--measure")
