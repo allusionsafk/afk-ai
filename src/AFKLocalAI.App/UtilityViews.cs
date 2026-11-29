@@ -309,10 +309,13 @@ public sealed class ModelsFitPage : UserControl
                 "Memory estimate only. The model limit is unknown.";
             _detailReason.Text += $"\r\nEstimated GPU context up to {UtilityViewParts.Context(gpuContext)}. {limit}";
         }
+        var recurrent = model?.RecurrentStateBytes is > 0 and var bytes
+            ? $"  ·  Recurrent state {bytes / 1048576d:0.##} MiB"
+            : "";
         _detail.Text = model is null ? "" :
             $"Weights           {UtilityViewParts.Gib(model.WeightsBytes)}  ·  Quantization {model.Quantization ?? "Unknown"}\r\n" +
             $"Context           {UtilityViewParts.Context(model.Context)}  ·  KV cache {UtilityViewParts.Gib(model.KvBytes)} ({model.KvSource ?? "unknown"})\r\n" +
-            $"Estimated VRAM    {UtilityViewParts.Gib(model.VramRequiredBytes)}\r\n" +
+            $"Estimated VRAM    {UtilityViewParts.Gib(model.VramRequiredBytes)}{recurrent}\r\n" +
             $"Installed Yes  ·  Configured {(model.Configured ? "Yes" : "No")}  ·  " +
             $"Loaded {(model.Loaded is null ? "Unknown" : model.Loaded.Value ? "Yes" : "No")}  ·  Healthy Not checked here";
     }

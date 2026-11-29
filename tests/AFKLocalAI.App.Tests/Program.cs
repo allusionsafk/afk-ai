@@ -183,6 +183,12 @@ try
     Check("utility selection distinguishes override", fit.Selection.OverrideContext == 4096 && fit.Selection.RecommendedContext is null);
     Check("utility model retains unloaded state", fit.Models[0].Loaded == false && fit.Models[0].Installed);
     Check("older utility reports retain unknown GPU context", fit.Models[0].EstimatedGpuContext is null);
+    Check("older utility reports retain unknown recurrent state", fit.Models[0].RecurrentStateBytes is null);
+    var fitWithState = fitJson.Replace("\"weights_bytes\":", "\"recurrent_state_bytes\":52690944,\"weights_bytes\":");
+    Check("utility model exposes recurrent state separately", UtilityJson.ParseReport(fitWithState).Models[0].RecurrentStateBytes == 52690944);
+    foreach (var invalidState in new[] { "-1", "1073741825", "\"52690944\"" })
+        Check("utility model rejects malformed recurrent state",
+            UtilityJson.ParseReport(fitWithState.Replace("52690944", invalidState)).Models[0].RecurrentStateBytes is null);
     var fitWithCeiling = fitJson.Replace("\"weights_bytes\":", "\"estimated_gpu_context\":36864,\"model_context_limit_known\":true,\"weights_bytes\":");
     var modelWithCeiling = UtilityJson.ParseReport(fitWithCeiling).Models[0];
     Check("utility model retains typed context evidence", modelWithCeiling.EstimatedGpuContext == 36864 && modelWithCeiling.ModelContextLimitKnown);

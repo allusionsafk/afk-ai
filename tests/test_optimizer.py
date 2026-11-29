@@ -94,6 +94,76 @@ def test_architecture_refuses_unbounded_or_unsupported_kv_dimensions():
     assert optimizer_ollama._architecture(hybrid)[1] is None
 
 
+@pytest.mark.parametrize(
+    ("arch", "overrides", "per_token", "state_bytes"),
+    [
+        ("qwen35", {}, 32_768, 52_690_944),
+        (
+            "qwen35",
+            {
+                "block_count": 32,
+                "nextn_predict_layers": 0,
+                "attention.head_count_kv": [0, 0, 0, 4] * 8,
+            },
+            32_768,
+            52_690_944,
+        ),
+        (
+            "qwen3next",
+            {"block_count": 48, "nextn_predict_layers": 0},
+            49_152,
+            79_036_416,
+        ),
+        (
+            "qwen35moe",
+            {
+                "block_count": 6,
+                "attention.recurrent_layers": [True, False, True, False, True, False],
+            },
+            8_192,
+            6_586_368,
+        ),
+        ("qwen35", {"full_attention_interval": 0}, None, None),
+        ("qwen35", {"attention.head_count_kv": [0, 4]}, None, None),
+        ("qwen35", {"attention.head_count_kv": [True] * 33}, None, None),
+        ("qwen35", {"attention.head_count_kv": 5}, None, None),
+        ("qwen35", {"nextn_predict_layers": 33}, None, None),
+        ("qwen35", {"attention.recurrent_layers": [False]}, None, None),
+        ("qwen35", {"ssm.state_size": 10**9}, None, None),
+        ("qwen35", {"ssm.inner_size": 2048}, None, None),
+        ("unknown_hybrid", {}, None, None),
+    ],
+)
+def test_hybrid_slope_and_single_sequence_state(
+    arch, overrides, per_token, state_bytes
+):
+    model_info = {
+        "block_count": 33,
+        "context_length": 262_144,
+        "nextn_predict_layers": 1,
+        "full_attention_interval": 4,
+        "attention.head_count": 16,
+        "attention.head_count_kv": 4,
+        "attention.key_length": 256,
+        "attention.value_length": 256,
+        "ssm.conv_kernel": 4,
+        "ssm.group_count": 16,
+        "ssm.inner_size": 4096,
+        "ssm.state_size": 128,
+        "ssm.time_step_rank": 32,
+        **overrides,
+    }
+    maximum, estimate, fields = optimizer_ollama._architecture(
+        {
+            "general.architecture": arch,
+            **{f"{arch}.{key}": value for key, value in model_info.items()},
+        }
+    )
+    assert maximum == 262_144
+    assert estimate == per_token
+    assert fields.get("recurrent_state_bytes") == state_bytes
+
+
 def test_cache_corrupt_stale_and_bounded(tmp_path, profiles):
     hardware, model, runtime = profiles
     cache = optimizer.MeasurementCache(tmp_path / "measurements.json")

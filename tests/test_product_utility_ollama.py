@@ -202,6 +202,45 @@ def test_malformed_tags_are_skipped_and_enrichment_is_bounded():
     )
 
 
+def test_enriched_fit_counts_hybrid_state_separately_from_context_cache():
+    tag = "qwen3.5:9b"
+    responses = {
+        "/api/version": {"version": "0.34.4"},
+        "/api/tags": {"models": [_tag(tag)]},
+        "/api/ps": {"models": []},
+        "/api/show": {
+            "model_info": {
+                "general.architecture": "qwen35",
+                "qwen35.block_count": 33,
+                "qwen35.nextn_predict_layers": 1,
+                "qwen35.full_attention_interval": 4,
+                "qwen35.context_length": 262_144,
+                "qwen35.attention.head_count_kv": 4,
+                "qwen35.attention.key_length": 256,
+                "qwen35.attention.value_length": 256,
+                "qwen35.ssm.conv_kernel": 4,
+                "qwen35.ssm.group_count": 16,
+                "qwen35.ssm.inner_size": 4096,
+                "qwen35.ssm.state_size": 128,
+            }
+        },
+    }
+    report = product_utility_ollama.collect_local_report(
+        tag,
+        context=65_536,
+        enrich=True,
+        fetch=lambda path, _: responses[path],
+        hardware_probe=_pc,
+    )
+    model = report["models"][0]
+    assert model["kv_bytes"] == 2 * optimizer.GIB
+    assert model["recurrent_state_bytes"] == 52_690_944
+    assert model["vram_required_bytes"] == 8 * optimizer.GIB + 52_690_944
+    assert model["estimated_gpu_context"] > 65_536
+    assert model["loaded"] is False
+    assert model["measurement"] is None
+
+
 def test_http_reader_rejects_oversize_and_non_object_json(monkeypatch):
     class Response(io.BytesIO):
         def __enter__(self):

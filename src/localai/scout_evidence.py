@@ -17,6 +17,7 @@ _SHARD = re.compile(r"(.+)-(\d{5})-of-(\d{5})\.gguf\Z", re.I)
 _STANDARD_ATTENTION = frozenset(
     {"llama", "mistral", "mixtral", "qwen2", "qwen3", "qwen3_moe"}
 )
+_GATED_DELTA_CONFIGS = {"qwen3_5": "qwen3_5_text", "qwen3_5_moe": "qwen3_5_moe_text"}
 # Base block sizes from ggml/src/ggml-common.h; mixed-precision tensors can
 # make a real artefact larger. These floors never shrink the existing Q4
 # heuristic and remain estimates, never substitutes for file byte metadata.
@@ -50,10 +51,12 @@ class QuantArtefact:
 
 @dataclass(frozen=True)
 class ArchitectureInfo:
+    # Number of context-growing attention layers, including all layers on dense models.
     n_layer: int
     n_head_kv: int
     head_dim: int
     native_context: int | None = None
+    recurrent_state_bytes: int = 0
 
     def __post_init__(self) -> None:
         if not all(
@@ -69,6 +72,11 @@ class ArchitectureInfo:
             self.native_context, MAX_CONTEXT
         ):
             raise ValueError("invalid native context")
+        if (
+            type(self.recurrent_state_bytes) is not int
+            or not 0 <= self.recurrent_state_bytes <= GIB
+        ):
+            raise ValueError("invalid recurrent state size")
 
 
 def select_artefact(
@@ -148,26 +156,96 @@ def estimated_weight_gb(total_b: float | None, quant: str) -> float | None:
     return max(round(total_b * 0.6, 1), total_b * 1e9 * block_bytes / GIB)
 
 
+def gated_delta_state_bytes(
+    layers: int, *, kernel: int, groups: int, inner: int, state: int
+) -> int | None:
+    """Size one sequence of F32 convolution history and recurrent matrices."""
+    history = (kernel - 1) * (inner + 2 * groups * state)
+    size = 4 * layers * (history + state * inner)
+    return size if 0 <= size <= GIB else None
+
+
+def _gated_delta_layout(
+    config: dict[str, object], layers: int
+) -> tuple[int, int] | None:
+    if "layer_types" in config:
+        layer_types = config["layer_types"]
+        if (
+            not isinstance(layer_types, list)
+            or len(layer_types) != layers
+            or any(
+                item not in ("full_attention", "linear_attention")
+                for item in layer_types
+            )
+        ):
+            return None
+        full = layer_types.count("full_attention")
+    else:
+        interval = config.get("full_attention_interval")
+        if not _count(interval, layers):
+            return None
+        full = layers // interval
+    kernel, groups = (
+        config.get("linear_conv_kernel_dim"),
+        config.get("linear_num_key_heads"),
+    )
+    key_dim = config.get("linear_key_head_dim")
+    value_dim, value_heads = (
+        config.get("linear_value_head_dim"),
+        config.get("linear_num_value_heads"),
+    )
+    if not (
+        full
+        and _count(kernel, 4096)
+        and _count(groups, 4096)
+        and _count(key_dim, 8192)
+        and _count(value_dim, 8192)
+        and key_dim == value_dim
+        and _count(value_heads, 4096)
+        and value_heads % groups == 0
+        and value_dim * value_heads <= 1_048_576
+    ):
+        return None
+    state = gated_delta_state_bytes(
+        layers - full,
+        kernel=kernel,
+        groups=groups,
+        inner=value_dim * value_heads,
+        state=key_dim,
+    )
+    return (full, state) if state is not None else None
+
+
 def parse_architecture(config: object) -> ArchitectureInfo | None:
-    """Accept supported conventional attention only; hybrid/MLA stays estimated."""
+    """Read supported topology from public model configuration before download."""
     if not isinstance(config, dict):
         return None
     model_type = config.get("model_type")
-    if not isinstance(model_type, str) or model_type not in _STANDARD_ATTENTION:
+    if not isinstance(model_type, str):
         return None
-    if any(
-        key in config
-        for key in ("text_config", "layer_types", "kv_lora_rank", "ssm_cfg")
+    hybrid = model_type in _GATED_DELTA_CONFIGS or model_type == "qwen3_next"
+    if model_type in _GATED_DELTA_CONFIGS:
+        text_config = config.get("text_config")
+        if (
+            not isinstance(text_config, dict)
+            or text_config.get("model_type") != _GATED_DELTA_CONFIGS[model_type]
+        ):
+            return None
+        config = text_config
+    if not hybrid and model_type not in _STANDARD_ATTENTION:
+        return None
+    if any(key in config for key in ("text_config", "kv_lora_rank", "ssm_cfg")) or (
+        not hybrid and "layer_types" in config
     ):
         return None
     layers, heads = config.get("num_hidden_layers"), config.get("num_attention_heads")
-    kv_heads = config.get("num_key_value_heads", heads)
+    kv_heads = config.get("num_key_value_heads", None if hybrid else heads)
     if not (_count(layers, 1024) and _count(heads, 4096) and _count(kv_heads, 4096)):
         return None
     if kv_heads > heads or heads % kv_heads:
         return None
     dimension = config.get("head_dim")
-    if "head_dim" not in config:
+    if not hybrid and "head_dim" not in config:
         hidden = config.get("hidden_size")
         if not _count(hidden, 1_048_576) or hidden % heads:
             return None
@@ -177,7 +255,13 @@ def parse_architecture(config: object) -> ArchitectureInfo | None:
         native is not None and not _count(native, MAX_CONTEXT)
     ):
         return None
-    return ArchitectureInfo(layers, kv_heads, dimension, native)
+    state_bytes = 0
+    if hybrid:
+        layout = _gated_delta_layout(config, layers)
+        if layout is None:
+            return None
+        layers, state_bytes = layout
+    return ArchitectureInfo(layers, kv_heads, dimension, native, state_bytes)
 
 
 def architecture_kv_gb(arch: ArchitectureInfo, *, ctx: int, parallel: int) -> float:

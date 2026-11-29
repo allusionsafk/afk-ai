@@ -11,6 +11,7 @@ public sealed record UtilityModel(
 {
     public int? EstimatedGpuContext { get; init; }
     public bool ModelContextLimitKnown { get; init; }
+    public long? RecurrentStateBytes { get; init; }
 }
 public sealed record UtilityRecommendation(string Model, string Basis, string Source, int Context);
 public sealed record UtilitySetupPlan(string Model, string Basis, string Source, int Context);
@@ -53,6 +54,7 @@ public static class UtilityJson
             var tag = Text(row, "model");
             if (tag is null || !ModelTag.IsMatch(tag)) throw new InvalidDataException("Invalid Utility model name.");
             var gpuContext = Context(row, "estimated_gpu_context");
+            var recurrentState = Integer(row, "recurrent_state_bytes");
             models.Add(new UtilityModel(
                 tag, Text(row, "verdict") ?? "Unknown", Text(row, "reason") ?? "No fit evidence is available.",
                 Text(row, "purpose"), Text(row, "quantization"),
@@ -62,6 +64,7 @@ public static class UtilityJson
             {
                 EstimatedGpuContext = gpuContext is { } estimate && estimate % 1024 == 0 ? estimate : null,
                 ModelContextLimitKnown = Flag(row, "model_context_limit_known") == true,
+                RecurrentStateBytes = recurrentState is <= 1_073_741_824 ? recurrentState : null,
             });
         }
         UtilityRecommendation? recommendation = null;

@@ -72,6 +72,11 @@ class ModelProfile:
     kv_bytes_per_token: int | None
     architecture: dict[str, int]
 
+    @property
+    def recurrent_state_bytes(self) -> int | None:
+        value = self.architecture.get("recurrent_state_bytes")
+        return value if type(value) is int and 0 <= value <= GIB else None
+
 
 @dataclass(frozen=True)
 class RuntimeProfile:
@@ -257,7 +262,7 @@ def estimate_context(
     total_budget = max(0, hardware.ram_total_bytes - 5 * GIB)
     available_budget = max(0, hardware.ram_available_bytes - 2 * GIB)
     budget = min(total_budget, available_budget)
-    demand = model.artifact_bytes + kv
+    demand = model.artifact_bytes + kv + (model.recurrent_state_bytes or 0)
     safe = demand <= budget
     reason = (
         "estimated memory headroom" if safe else "estimated memory exceeds headroom"
