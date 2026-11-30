@@ -39,12 +39,13 @@ function ConvertTo-AiArgumentString {
 
 function Invoke-AiProcess {
   # Run a process, capture stdout+stderr, enforce a timeout. Never throws.
-  # Returns [pscustomobject]@{ Code; Text }. Code 124 = timed out, 1 = launch error.
+  # Returns exit code, combined text, and whether our deadline expired.
   param(
     [Parameter(Mandatory)][string]$FilePath,
     [string[]]$ArgumentList = @(),
-    [int]$TimeoutSec = 30,
-    [string]$WorkingDirectory
+    [ValidateRange(1, 2147483)][int]$TimeoutSec = 30,
+    [string]$WorkingDirectory,
+    [switch]$TerminateProcessOnly
   )
   $p = $null
   try {
@@ -73,22 +74,34 @@ function Invoke-AiProcess {
 
     $p = [System.Diagnostics.Process]::new()
     $p.StartInfo = $psi
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     [void]$p.Start()
     $stdoutTask = $p.StandardOutput.ReadToEndAsync()
     $stderrTask = $p.StandardError.ReadToEndAsync()
 
-    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
-      try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+    $timeoutMs = $TimeoutSec * 1000
+    $exited = $p.WaitForExit([int][Math]::Max(0, $timeoutMs - $clock.ElapsedMilliseconds))
+    $remainingMs = [int][Math]::Max(0, $timeoutMs - $clock.ElapsedMilliseconds)
+    # A descendant can inherit a redirected pipe and keep it open after our
+    # process exits. Include the output drain in the same deadline.
+    if (-not $exited -or -not [System.Threading.Tasks.Task]::WaitAll(
+        [System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), $remainingMs)) {
+      try {
+        if (-not $p.HasExited) {
+          if ($TerminateProcessOnly) { $p.Kill() }
+          else { try { $p.Kill($true) } catch { $p.Kill() } }
+        }
+      } catch { }
       $cmdLine = ("$FilePath $($ArgumentList -join ' ')").Trim()
-      return [pscustomobject]@{ Code = 124; Text = "Timed out after ${TimeoutSec}s: $cmdLine" }
+      return [pscustomobject]@{ Code = 124; Text = "Timed out after ${TimeoutSec}s: $cmdLine"; TimedOut = $true }
     }
 
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
     $text = ((@($stdout, $stderr) | Where-Object { $_ }) -join "`n").Trim()
-    return [pscustomobject]@{ Code = $p.ExitCode; Text = $text }
+    return [pscustomobject]@{ Code = $p.ExitCode; Text = $text; TimedOut = $false }
   } catch {
-    return [pscustomobject]@{ Code = 1; Text = $_.Exception.Message }
+    return [pscustomobject]@{ Code = 1; Text = $_.Exception.Message; TimedOut = $false }
   } finally {
     if ($p) { $p.Dispose() }
   }

@@ -5,6 +5,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'contract-common.ps1')
+. (Join-Path $Root 'ai-common.ps1')
 . (Join-Path $Root 'installer/installer-common.ps1')
 . (Join-Path $Root 'installer/recovery.ps1')
 
@@ -87,6 +88,17 @@ foreach ($forbidden in @('bcdedit', 'docker\s+context\s+use', 'SwitchDaemon', 'E
 }
 
 Write-Host '-- recovery state and events' -ForegroundColor Cyan
+$fixturePowerShell = (Get-Process -Id $PID).Path
+function New-RecoveryFixture {
+  param([string]$Script, [int]$TimeoutSec)
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
+  [pscustomobject]@{
+    FilePath = $fixturePowerShell
+    Arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
+    Gui = $false
+    TimeoutSec = $TimeoutSec
+  }
+}
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('afkai-recovery-test-' + [guid]::NewGuid().ToString('n'))
 try {
   [void](New-Item -ItemType Directory -Path $dir -Force)
@@ -110,6 +122,39 @@ try {
     Assert-Equal 'event identifies the recovery phase' recovery $parsedEvent.phase
     Assert-True 'event contains a UTC timestamp' ("$line" -match '"timestamp_utc":"[^"]+Z"')
   }
+
+  # Fill a real stderr pipe while stdout is still open. The child watchdog makes
+  # an incorrect sequential reader fail the test instead of hanging the suite.
+  $verbose = New-RecoveryFixture -TimeoutSec 15 -Script @'
+$bytes = [Text.Encoding]::ASCII.GetBytes('x' * 262144)
+$write = [Console]::OpenStandardError().WriteAsync($bytes, 0, $bytes.Length)
+if (-not $write.Wait(4000)) { [Environment]::Exit(77) }
+[Console]::Out.WriteLine('continued')
+exit 0
+'@
+  $verboseExit = $null
+  try { $verboseExit = Invoke-RecoveryProcess -Command $verbose } catch {}
+  Assert-Equal 'recovery drains child stdout and stderr concurrently' 0 $verboseExit
+  $reboot = New-RecoveryFixture -TimeoutSec 15 -Script 'exit 3010'
+  Assert-Equal 'Windows reboot exit code is retained' 3010 (Invoke-RecoveryProcess -Command $reboot)
+
+  $after.preflight = [pscustomobject]@{ overall = 'READY'; code = 'PREFLIGHT-READY' }
+  Save-InstallerState -State $after -Path $path
+  $slow = New-RecoveryFixture -TimeoutSec 2 -Script 'Start-Sleep -Seconds 9'
+  $timedOut = $false
+  try {
+    Invoke-RecoveryAction -ActionId update-wsl -DataRoot $dir -ProcessInvoker {
+      Invoke-RecoveryProcess -Command $slow
+    }
+  } catch {
+    $timedOut = $_.Exception -is [TimeoutException]
+  }
+  $failed = Import-InstallerState -Path $path
+  Assert-True 'a stalled recovery returns a timeout' $timedOut
+  Assert-Equal 'timed-out recovery records a completed failure' failure $failed.recovery.status
+  Assert-True 'timed-out recovery records its completion time' ([bool]$failed.recovery.completed_at)
+  Assert-True 'timed-out recovery tells the user to check again' ($failed.recovery.error -match 'Check again')
+  Assert-Equal 'timed-out recovery leaves live prerequisite status unproved' $null $failed.preflight
 } finally {
   Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
