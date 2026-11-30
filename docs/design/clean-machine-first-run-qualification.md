@@ -49,6 +49,11 @@ resume correctly: completed phases survive a relaunch, repeating one does not
 duplicate it, a pending restart round-trips with its reason, and live-machine
 phases are never trusted from persisted state.
 
+Recovery reads both output streams concurrently and waits up to ten minutes
+for WSL or twenty minutes for Windows Package Manager. A timeout records a
+failed attempt and invalidates the previous prerequisite check. Windows
+servicing may finish independently, so check prerequisites again before retrying.
+
 ## Qualified on a real machine
 
 - Environment preflight under Windows PowerShell 5.1 against live WSL and Docker,

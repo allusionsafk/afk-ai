@@ -42,21 +42,14 @@ function Get-RecoveryCommand {
   param([Parameter(Mandatory)][string]$ActionId, [string]$ProgramFilesRoot = $env:ProgramFiles)
   switch ($ActionId) {
     'retry' { return $null }
-    'install-wsl' { return [pscustomobject]@{ FilePath = 'wsl.exe'; Arguments = @('--install', '--no-distribution'); Gui = $false } }
-    'update-wsl' { return [pscustomobject]@{ FilePath = 'wsl.exe'; Arguments = @('--update'); Gui = $false } }
-    'install-docker' { return [pscustomobject]@{ FilePath = 'winget.exe'; Arguments = @('install', '--id', 'Docker.DockerDesktop', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'); Gui = $false } }
-    'update-docker' { return [pscustomobject]@{ FilePath = 'winget.exe'; Arguments = @('upgrade', '--id', 'Docker.DockerDesktop', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'); Gui = $false } }
+    'install-wsl' { return [pscustomobject]@{ FilePath = 'wsl.exe'; Arguments = @('--install', '--no-distribution'); Gui = $false; TimeoutSec = 600 } }
+    'update-wsl' { return [pscustomobject]@{ FilePath = 'wsl.exe'; Arguments = @('--update'); Gui = $false; TimeoutSec = 600 } }
+    'install-docker' { return [pscustomobject]@{ FilePath = 'winget.exe'; Arguments = @('install', '--id', 'Docker.DockerDesktop', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'); Gui = $false; TimeoutSec = 1200 } }
+    'update-docker' { return [pscustomobject]@{ FilePath = 'winget.exe'; Arguments = @('upgrade', '--id', 'Docker.DockerDesktop', '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'); Gui = $false; TimeoutSec = 1200 } }
     'start-docker' { return [pscustomobject]@{ FilePath = (Join-Path $ProgramFilesRoot 'Docker\Docker\Docker Desktop.exe'); Arguments = @(); Gui = $true } }
-    'restart-windows' { return [pscustomobject]@{ FilePath = 'shutdown.exe'; Arguments = @('/r', '/t', '0', '/d', 'p:2:4', '/c', 'AFK LocalAI prerequisite setup'); Gui = $false } }
+    'restart-windows' { return [pscustomobject]@{ FilePath = 'shutdown.exe'; Arguments = @('/r', '/t', '0', '/d', 'p:2:4', '/c', 'AFK LocalAI prerequisite setup'); Gui = $false; TimeoutSec = 30 } }
     default { throw "Recovery action '$ActionId' is not in the AFK LocalAI allowlist." }
   }
-}
-
-function ConvertTo-RecoveryArgumentString {
-  param([string[]]$Arguments)
-  return (($Arguments | ForEach-Object {
-    if ($_ -match '[\s"]') { '"' + ($_.Replace('"', '\"')) + '"' } else { $_ }
-  }) -join ' ')
 }
 
 function Invoke-RecoveryProcess {
@@ -69,25 +62,16 @@ function Invoke-RecoveryProcess {
     return 0
   }
 
-  $info = New-Object System.Diagnostics.ProcessStartInfo
-  $info.FileName = $Command.FilePath
-  $info.Arguments = ConvertTo-RecoveryArgumentString -Arguments $Command.Arguments
-  $info.UseShellExecute = $false
-  $info.CreateNoWindow = $true
-  $info.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-  $info.RedirectStandardOutput = $true
-  $info.RedirectStandardError = $true
-  $process = New-Object System.Diagnostics.Process
-  $process.StartInfo = $info
-  if (-not $process.Start()) { throw "Could not start recovery command '$($Command.FilePath)'." }
-  $stdout = $process.StandardOutput.ReadToEnd()
-  $stderr = $process.StandardError.ReadToEnd()
-  $process.WaitForExit()
-  if ($process.ExitCode -notin @(0, 3010)) {
-    $detail = @($stderr, $stdout) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
-    throw "Recovery command '$($Command.FilePath)' exited $($process.ExitCode). $detail"
+  # Windows Installer or WSL servicing may keep working after its CLI exits.
+  # On timeout stop only the client started for this request.
+  $result = Invoke-AiProcess -FilePath $Command.FilePath -ArgumentList $Command.Arguments -TimeoutSec $Command.TimeoutSec -TerminateProcessOnly
+  if ($result.TimedOut) {
+    throw [TimeoutException]::new("Recovery did not finish within $($Command.TimeoutSec) seconds. Windows may still be completing the change. Select Check again before retrying.")
   }
-  return $process.ExitCode
+  if ($result.Code -notin @(0, 3010)) {
+    throw "Recovery command '$($Command.FilePath)' exited $($result.Code). $($result.Text)"
+  }
+  return $result.Code
 }
 
 function Invoke-RecoveryAction {
