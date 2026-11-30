@@ -373,7 +373,8 @@ def test_effective_context_mismatch_is_failure(monkeypatch):
     assert "did not match" in result.error
 
 
-def test_runtime_residency_is_observation_not_backend(monkeypatch):
+@pytest.mark.parametrize("size_vram", [0, 100])
+def test_runtime_residency_is_observation_not_backend(monkeypatch, size_vram):
     run = optimizer.Run(True, 0.5, 0.1, 20, 100.0, 20, 40.0)
     monkeypatch.setattr(optimizer_ollama, "_one_run", lambda *a, **k: run)
     monkeypatch.setattr(
@@ -381,14 +382,19 @@ def test_runtime_residency_is_observation_not_backend(monkeypatch):
         "_json",
         lambda *a, **k: {
             "models": [
-                {"name": "m", "context_length": 4096, "size_vram": 100, "size": 200}
+                {
+                    "name": "m",
+                    "context_length": 4096,
+                    "size_vram": size_vram,
+                    "size": 200,
+                }
             ]
         },
     )
     result = optimizer_ollama.benchmark_ollama("m", 4096)
     assert result.successful
     assert result.effective_context == 4096
-    assert result.resident_vram_bytes == 100
+    assert result.resident_vram_bytes == size_vram
     assert result.resident_total_bytes == 200
 
 
@@ -428,6 +434,58 @@ def test_benchmark_rejects_model_digest_change_before_caching(monkeypatch):
     )
     assert not result.successful
     assert result.error and "digest" in result.error
+
+
+@pytest.mark.parametrize(
+    ("cached", "expected_rate"),
+    [(0, 40.0), (30, 10.0), (40, None), (41, None), (True, None), (None, None)],
+)
+def test_prompt_rate_uses_only_newly_evaluated_tokens(
+    monkeypatch, cached, expected_rate
+):
+    import io
+    import json
+
+    final = {
+        "response": "done",
+        "done": True,
+        "prompt_eval_count": 40,
+        "prompt_eval_duration": 10**9,
+        "eval_count": 10,
+        "eval_duration": 10**9,
+    }
+    if cached is not None:
+        final["prompt_eval_cached_count"] = cached
+    monkeypatch.setattr(
+        optimizer_ollama,
+        "urlopen",
+        lambda *a, **k: io.BytesIO(json.dumps(final).encode()),
+    )
+    result = optimizer_ollama._one_run("m", 4096, timeout_sec=1)
+    assert result.success
+    assert result.prompt_tokens == 40
+    assert result.prompt_tokens_per_second == expected_rate
+    assert result.prompt_cached_tokens == (
+        cached if type(cached) is int and 0 <= cached <= 40 else None
+    )
+
+
+def test_benchmark_distinguishes_thinking_from_first_visible_output(monkeypatch):
+    import io
+
+    stream = b'\n'.join((
+        b'{"thinking":"reason"}',
+        b'{"response":" "}',
+        b'{"response":"answer"}',
+        b'{"done":true,"prompt_eval_count":7,"eval_count":4,"eval_duration":1000000}',
+    ))
+    monkeypatch.setattr(optimizer_ollama, "urlopen", lambda *a, **k: io.BytesIO(stream))
+    clock = iter([0.0, 0.125, 0.25, 0.375, 0.5, 0.625])
+    monkeypatch.setattr(optimizer_ollama.time, "perf_counter", lambda: next(clock))
+    run = optimizer_ollama._one_run("m", 4096, timeout_sec=1)
+    assert run.success and run.first_token_seconds == 0.125
+    assert run.first_visible_seconds == 0.375
+    assert optimizer.summarize(4096, (run,) * 3).median_first_visible_seconds == 0.375
 
 
 def test_benchmark_stream_refuses_oversized_event(monkeypatch):

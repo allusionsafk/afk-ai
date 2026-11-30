@@ -24,7 +24,14 @@ public sealed record UtilityReport(
 public sealed record UtilityMeasurement(
     int Context, int? EffectiveContext, bool Successful, string Source,
     double? FirstTokenSeconds, double? PromptTokensPerSecond,
-    double? DecodeTokensPerSecond, string? MeasuredAt);
+    double? DecodeTokensPerSecond, string? MeasuredAt)
+{
+    public IReadOnlyList<int?> ReportedPromptTokens { get; init; } = Array.Empty<int?>();
+    public IReadOnlyList<int?> EvaluatedPromptTokens { get; init; } = Array.Empty<int?>();
+    public long? ResidentTotalBytes { get; init; }
+    public long? ResidentVramBytes { get; init; }
+    public double? FirstVisibleSeconds { get; init; }
+}
 public sealed record UtilityEstimate(int Context, bool Safe, string Reason, string KvMethod);
 public sealed record UtilityOptimization(
     int? RecommendedContext, string Confidence,
@@ -35,6 +42,7 @@ public sealed record UtilityOptimization(
 public static class UtilityJson
 {
     private const int MaxOutputChars = 2_000_000;
+    private const long MaxReportedBytes = 9_007_199_254_740_991;
     private static readonly Regex ModelTag = new(
         @"^[a-z0-9][a-z0-9._-]{0,63}(?:/[a-z0-9][a-z0-9._-]{0,63}){0,2}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -105,12 +113,31 @@ public static class UtilityJson
         {
             var context = Context(row, "context") ?? 0;
             var effective = Context(row, "effective_context");
-            var successful = Flag(row, "successful") == true && context > 0 && effective == context;
             var source = Text(row, "source");
+            if (source is not ("fresh" or "cache")) source = "unknown";
+            if (source == "unknown") effective = null;
+            var successful = source != "unknown" && Flag(row, "successful") == true &&
+                context > 0 && effective == context;
+            var (reported, evaluated) = PromptCounts(row, successful ? context : null);
+            var total = successful ? ResidentBytes(row, "resident_total_bytes") : null;
+            if (total == 0) total = null;
+            var vram = successful ? ResidentBytes(row, "resident_vram_bytes") : null;
+            if (vram > total) (total, vram) = (null, null);
+            var promptRate = evaluated.Count == 3 && evaluated.All(tokens => tokens > 0)
+                ? Number(row, "median_prompt_tokens_per_second") : null;
+            var firstToken = successful ? Number(row, "median_first_token_seconds") : null;
+            var firstVisible = successful ? Number(row, "median_first_visible_seconds") : null;
             measurements.Add(new UtilityMeasurement(
-                context, effective, successful, source is "fresh" or "cache" ? source : "unknown",
-                Number(row, "median_first_token_seconds"), Number(row, "median_prompt_tokens_per_second"),
-                Number(row, "median_decode_tokens_per_second"), Text(row, "measured_at")));
+                context, effective, successful, source,
+                firstToken, promptRate,
+                successful ? Number(row, "median_decode_tokens_per_second") : null, Text(row, "measured_at"))
+            {
+                ReportedPromptTokens = reported,
+                EvaluatedPromptTokens = evaluated,
+                ResidentTotalBytes = total,
+                ResidentVramBytes = vram,
+                FirstVisibleSeconds = firstVisible is > 0 && firstVisible >= firstToken ? firstVisible : null,
+            });
         }
         var estimates = new List<UtilityEstimate>();
         foreach (var row in Array(root, "estimates", 8, required: true))
@@ -120,6 +147,32 @@ public static class UtilityJson
         return new UtilityOptimization(
             Context(root, "recommended_context"), Text(root, "confidence") ?? "insufficient evidence",
             measurements, estimates, Selection(root, "user_setting"));
+    }
+
+    private static (IReadOnlyList<int?> Reported, IReadOnlyList<int?> Evaluated) PromptCounts(JsonElement row, int? context)
+    {
+        if (context is null || !row.TryGetProperty("runs", out var runs) ||
+            runs.ValueKind != JsonValueKind.Array || runs.GetArrayLength() > 3)
+            return (System.Array.Empty<int?>(), System.Array.Empty<int?>());
+
+        var reported = new List<int?>();
+        var evaluated = new List<int?>();
+        foreach (var run in runs.EnumerateArray())
+        {
+            var tokens = Integer(run, "prompt_tokens");
+            var total = Flag(run, "success") == true && tokens is > 0 && tokens <= context
+                ? (int?)tokens : null;
+            var cached = Integer(run, "prompt_cached_tokens");
+            reported.Add(total);
+            evaluated.Add(cached <= total ? total - (int?)cached : null);
+        }
+        return (reported, evaluated);
+    }
+
+    private static long? ResidentBytes(JsonElement row, string property)
+    {
+        var bytes = Integer(row, property);
+        return bytes is <= MaxReportedBytes ? bytes : null;
     }
 
     private static JsonDocument Open(string json)

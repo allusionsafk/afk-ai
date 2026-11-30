@@ -314,7 +314,7 @@ public sealed class ModelsFitPage : UserControl
             : "";
         _detail.Text = model is null ? "" :
             $"Weights           {UtilityViewParts.Gib(model.WeightsBytes)}  ·  Quantization {model.Quantization ?? "Unknown"}\r\n" +
-            $"Context           {UtilityViewParts.Context(model.Context)}  ·  KV cache {UtilityViewParts.Gib(model.KvBytes)} ({model.KvSource ?? "unknown"})\r\n" +
+            $"Estimate context  {UtilityViewParts.Context(model.Context)}  ·  KV cache {UtilityViewParts.Gib(model.KvBytes)} ({model.KvSource ?? "unknown"})\r\n" +
             $"Estimated VRAM    {UtilityViewParts.Gib(model.VramRequiredBytes)}{recurrent}\r\n" +
             $"Installed Yes  ·  Configured {(model.Configured ? "Yes" : "No")}  ·  " +
             $"Loaded {(model.Loaded is null ? "Unknown" : model.Loaded.Value ? "Yes" : "No")}  ·  Healthy Not checked here";
@@ -418,10 +418,10 @@ public sealed class OptimizationPage : UserControl
         UtilityViewParts.Add(stack, overrideRow);
         UtilityViewParts.Add(stack, UtilityViewParts.Section("Measurement evidence"));
         UtilityViewParts.Add(stack, _evidenceIntro);
-        _measurements.Columns.Add("Context", 88);
-        _measurements.Columns.Add("Effective", 94);
-        _measurements.Columns.Add("First token", 92);
-        _measurements.Columns.Add("Prompt/s", 92);
+        _measurements.Columns.Add("Requested", 88);
+        _measurements.Columns.Add("Loaded", 94);
+        _measurements.Columns.Add("First reply", 92);
+        _measurements.Columns.Add("Prompt eval/s", 92);
         _measurements.Columns.Add("Decode/s", 94);
         _measurements.Columns.Add("Evidence", 220);
         var rowHeight = LogicalToDeviceUnits(31);
@@ -523,28 +523,42 @@ public sealed class OptimizationPage : UserControl
         _measurements.Items.Clear();
         foreach (var item in optimization.Measurements)
         {
+            var evidence = item.Source switch { "cache" => "Cached", "fresh" => "Measured", _ => "Unknown" };
             _measurements.Items.Add(new ListViewItem(new[]
             {
                 UtilityViewParts.Context(item.Context), UtilityViewParts.Context(item.EffectiveContext),
-                item.Successful ? $"{item.FirstTokenSeconds:0.##} s" : "Incomplete",
-                item.Successful ? $"{item.PromptTokensPerSecond:0.#}" : "—",
+                item.Successful ? Seconds(item.FirstVisibleSeconds, "—") : "Incomplete",
+                item is { Successful: true, PromptTokensPerSecond: { } promptRate } ? $"{promptRate:0.#}" : "—",
                 item.Successful ? $"{item.DecodeTokensPerSecond:0.#}" : "—",
-                $"{(item.Source == "cache" ? "Cached" : "Measured")} · {item.MeasuredAt ?? "date unknown"}"
+                $"{evidence} · {item.MeasuredAt ?? "date unknown"}"
             }) { ImageIndex = 0 });
         }
         _measurementSurface.Height = LogicalToDeviceUnits(Math.Clamp(52 + _measurements.Items.Count * 32, 112, 240));
         _measurementSurface.Visible = _measurements.Items.Count > 0;
         _evidenceIntro.Text = _measurements.Items.Count == 0
             ? "No measurements yet. The estimates below explain excluded contexts."
-            : "First token is in seconds; prompt and decode throughput are tokens per second.";
+            : "Runs use a fixed short prompt. First reply measures visible text. Prompt and decode rates are in tokens per second.";
+        static string Seconds(double? value, string missing = "unknown") =>
+            value is { } seconds ? $"{seconds:0.##} s" : missing;
+        static string Counts(IReadOnlyList<int?> counts) =>
+            counts.Count == 0 ? "unknown" : string.Join(", ", counts.Select(count => count?.ToString() ?? "unknown"));
         var lines = new List<string>();
         foreach (var item in optimization.Measurements)
-            lines.Add($"{UtilityViewParts.Context(item.Context)}: " +
+        {
+            var requested = UtilityViewParts.Context(item.Context);
+            var loaded = UtilityViewParts.Context(item.EffectiveContext);
+            var promptRate = item.PromptTokensPerSecond is { } rate ? $"{rate:0.#}/s" : "unknown";
+            lines.Add($"Requested {requested} · Loaded {loaded} · " +
                 (item.Successful
-                    ? $"{item.Source} measurement · effective {UtilityViewParts.Context(item.EffectiveContext)} · " +
-                      $"first token {item.FirstTokenSeconds:0.##}s · prompt {item.PromptTokensPerSecond:0.#}/s · " +
-                      $"decode {item.DecodeTokensPerSecond:0.#}/s · {item.MeasuredAt}"
+                    ? $"{(item.Source == "cache" ? "Cached measurement" : "Measurement")} · {item.MeasuredAt}\r\n" +
+                      $"Ollama reported resident memory {UtilityViewParts.Gib(item.ResidentTotalBytes)} total · " +
+                      $"{UtilityViewParts.Gib(item.ResidentVramBytes)} VRAM\r\n" +
+                      $"Ollama-reported prompt tokens per run {Counts(item.ReportedPromptTokens)}\r\n" +
+                      $"Newly evaluated prompt tokens per run {Counts(item.EvaluatedPromptTokens)}\r\n" +
+                      $"First visible reply {Seconds(item.FirstVisibleSeconds)} · first stream token {Seconds(item.FirstTokenSeconds)}\r\n" +
+                      $"Prompt {promptRate} · decode {item.DecodeTokensPerSecond:0.#}/s"
                     : "measurement incomplete"));
+        }
         foreach (var item in optimization.Estimates.Where(item => !item.Safe))
             lines.Add($"{UtilityViewParts.Context(item.Context)}: excluded estimate · {item.Reason}");
         _detail.Text = lines.Count > 0 ? string.Join(Environment.NewLine + Environment.NewLine, lines)

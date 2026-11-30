@@ -371,6 +371,7 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
     )
     start = time.perf_counter()
     first: float | None = None
+    visible: float | None = None
     final: dict[str, Any] | None = None
     try:
         with urlopen(request, timeout=timeout_sec) as response:
@@ -392,8 +393,11 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
                     raise ValueError("invalid stream event")
                 if event.get("error"):
                     raise RuntimeError(str(event["error"]))
-                if first is None and (event.get("response") or event.get("thinking")):
+                content = event.get("response")
+                if first is None and (content or event.get("thinking")):
                     first = elapsed
+                if visible is None and isinstance(content, str) and content.strip():
+                    visible = elapsed
                 if event.get("done") is True:
                     final = event
                     break
@@ -419,6 +423,14 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
     if final is None:
         return Run(False, elapsed, first, None, None, None, None, "missing final event")
     prompt_tokens = _number(final.get("prompt_eval_count"))
+    raw_cached = final.get("prompt_eval_cached_count")
+    cached = (
+        raw_cached
+        if type(raw_cached) is int
+        and prompt_tokens is not None
+        and 0 <= raw_cached <= prompt_tokens
+        else None
+    )
     decode_tokens = _number(final.get("eval_count"))
     prompt_ns = _number(final.get("prompt_eval_duration"))
     decode_ns = _number(final.get("eval_duration"))
@@ -433,12 +445,23 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
             None,
             "missing token timing",
         )
-    prompt_rate = (
-        prompt_tokens * 1e9 / prompt_ns if prompt_tokens and prompt_ns else None
+    evaluated = (
+        prompt_tokens - cached
+        if prompt_tokens is not None and cached is not None
+        else None
     )
+    prompt_rate = evaluated * 1e9 / prompt_ns if evaluated and prompt_ns else None
     decode_rate = decode_tokens * 1e9 / decode_ns
     return Run(
-        True, elapsed, first, prompt_tokens, prompt_rate, decode_tokens, decode_rate
+        True,
+        elapsed,
+        first,
+        prompt_tokens,
+        prompt_rate,
+        decode_tokens,
+        decode_rate,
+        prompt_cached_tokens=cached,
+        first_visible_seconds=visible,
     )
 
 
@@ -513,10 +536,14 @@ def benchmark_ollama(
                 effective_context=effective,
                 error="effective context did not match requested context",
             )
+        raw_vram = row.get("size_vram")
+        resident_vram = (
+            0 if type(raw_vram) is int and raw_vram == 0 else _number(raw_vram)
+        )
         return replace(
             measured,
             effective_context=effective,
-            resident_vram_bytes=_number(row.get("size_vram")),
+            resident_vram_bytes=resident_vram,
             resident_total_bytes=_number(row.get("size")),
         )
     except RuntimeError as error:
