@@ -74,7 +74,10 @@ def _final_fit(
             parallel=parallel, kv_factor=1.0,
         )
     )
-    demand = weights + kv
+    state_gb = (
+        architecture.recurrent_state_bytes * parallel / GIB if architecture else 0.0
+    )
+    demand = weights + kv + state_gb
     if weights > budget.ram_gb - scout.RAM_HEADROOM_GB:
         verdict = "TooBig"
     elif demand <= budget.vram_gb - scout.VRAM_OVERHEAD_GB:
@@ -83,10 +86,11 @@ def _final_fit(
         verdict = "Tight"
     else:
         verdict = "Poor"
+    recurrent = f" + {scout.format_num(state_gb)}GB recurrent state" if state_gb else ""
     why = (
         f"~{scout.format_num(weights)}GB weights ({weight_source}) + "
         f"{scout.format_num(kv)}GB KV@{category.target_ctx // 1024}k "
-        f"({kv_source}, {parallel} parallel); estimated {verdict}; "
+        f"({kv_source}, {parallel} parallel){recurrent}; estimated {verdict}; "
         "runtime support, allocation and speed unverified"
     )
     if architecture and architecture.native_context and (

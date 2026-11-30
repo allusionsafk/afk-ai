@@ -105,11 +105,12 @@ def _gpu_context_ceiling(
 ) -> int | None:
     if weights is None or weights >= gpu_budget:
         return None
+    budget_for_kv = gpu_budget - weights - (model.recurrent_state_bytes or 0)
     # Round up each 1K block of cache to keep a conservative whole-token result.
     kv_per_block, _ = _kv(model, 1024)
     if not kv_per_block:
         return None
-    blocks = min((gpu_budget - weights) // kv_per_block, maximum // 1024)
+    blocks = max(0, min(budget_for_kv // kv_per_block, maximum // 1024))
     return blocks * 1024 or None
 
 
@@ -145,7 +146,12 @@ def _fit_row(
     ram_budget = (
         max(0, ram_total - RAM_RESERVE_BYTES) if _valid_bytes(ram_total) else None
     )
-    demand = weights + kv if weights is not None and kv is not None else None
+    state_bytes = model.recurrent_state_bytes
+    demand = (
+        weights + kv + (state_bytes or 0)
+        if weights is not None and kv is not None
+        else None
+    )
     maximum = model.max_context
     known_maximum = maximum if type(maximum) is int and maximum > 0 else None
     ceiling_limit = min(known_maximum or MAX_REPORT_CONTEXT, MAX_REPORT_CONTEXT)
@@ -203,6 +209,7 @@ def _fit_row(
         "context": context,
         "kv_bytes": kv,
         "kv_source": kv_source,
+        "recurrent_state_bytes": state_bytes,
         "estimated_gpu_context": gpu_context,
         "model_context_limit_known": known_maximum is not None,
         "vram_required_bytes": demand,

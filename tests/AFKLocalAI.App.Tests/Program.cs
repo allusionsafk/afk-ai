@@ -183,6 +183,12 @@ try
     Check("utility selection distinguishes override", fit.Selection.OverrideContext == 4096 && fit.Selection.RecommendedContext is null);
     Check("utility model retains unloaded state", fit.Models[0].Loaded == false && fit.Models[0].Installed);
     Check("older utility reports retain unknown GPU context", fit.Models[0].EstimatedGpuContext is null);
+    Check("older utility reports retain unknown recurrent state", fit.Models[0].RecurrentStateBytes is null);
+    var fitWithState = fitJson.Replace("\"weights_bytes\":", "\"recurrent_state_bytes\":52690944,\"weights_bytes\":");
+    Check("utility model exposes recurrent state separately", UtilityJson.ParseReport(fitWithState).Models[0].RecurrentStateBytes == 52690944);
+    foreach (var invalidState in new[] { "-1", "1073741825", "\"52690944\"" })
+        Check("utility model rejects malformed recurrent state",
+            UtilityJson.ParseReport(fitWithState.Replace("52690944", invalidState)).Models[0].RecurrentStateBytes is null);
     var fitWithCeiling = fitJson.Replace("\"weights_bytes\":", "\"estimated_gpu_context\":36864,\"model_context_limit_known\":true,\"weights_bytes\":");
     var modelWithCeiling = UtilityJson.ParseReport(fitWithCeiling).Models[0];
     Check("utility model retains typed context evidence", modelWithCeiling.EstimatedGpuContext == 36864 && modelWithCeiling.ModelContextLimitKnown);
@@ -206,7 +212,64 @@ try
     Check("optimizer recommendation differs from user setting", optimization.RecommendedContext == 8192 && optimization.Selection.SelectedContext == 4096);
     Check("unsafe context remains excluded", optimization.Estimates[1].Safe == false);
 
+    static IEnumerable<Control> UtilityControls(Control parent) =>
+        parent.Controls.Cast<Control>().SelectMany(child => new[] { child }.Concat(UtilityControls(child)));
+
+    var recordedJson = optimizeJson.Replace(
+        "\"median_first_token_seconds\":",
+        """
+        "runs":[{"success":true,"prompt_tokens":32,"prompt_cached_tokens":9},
+        {"success":true,"prompt_tokens":29,"prompt_cached_tokens":25},
+        {"success":true,"prompt_tokens":32,"prompt_cached_tokens":0}],
+        "resident_vram_bytes":0,"resident_total_bytes":6442450944,"median_first_visible_seconds":1.8,"median_first_token_seconds":
+        """);
+    var originalContext = SynchronizationContext.Current;
+    using (var optimizationPage = new OptimizationPage())
+    {
+        var controls = UtilityControls(optimizationPage).ToArray();
+        var evidenceTable = controls.OfType<ListView>().Single();
+        var evidenceDetails = controls.OfType<TextBox>().Single();
+        optimizationPage.ShowOptimization("qwen:9b", UtilityJson.ParseOptimization(recordedJson), true);
+        Check("optimization labels requested and loaded context separately",
+            evidenceTable.Columns[0].Text == "Requested" && evidenceTable.Columns[1].Text == "Loaded");
+        Check("optimization identifies a short-prompt workload",
+            controls.OfType<Label>().Any(label => label.Text.Contains("fixed short prompt", StringComparison.Ordinal)));
+        Check("optimization separates first visible reply from the first stream token",
+            evidenceTable.Columns[2].Text == "First reply" && evidenceTable.Items[0].SubItems[2].Text != "—" &&
+            UtilityJson.ParseOptimization(recordedJson).Measurements[0].FirstVisibleSeconds == 1.8 &&
+            evidenceDetails.Text.Contains("first stream token", StringComparison.Ordinal));
+        Check("optimization shows recorded prompt counts and residency",
+            evidenceDetails.Text.Contains("Ollama-reported prompt tokens per run 32, 29, 32", StringComparison.Ordinal) &&
+            evidenceDetails.Text.Contains("Newly evaluated prompt tokens per run 23, 4, 32", StringComparison.Ordinal) &&
+            evidenceTable.Items[0].SubItems[3].Text != "—" &&
+            evidenceDetails.Text.Contains("Ollama reported resident memory 6 GiB total · 0 GiB VRAM", StringComparison.Ordinal));
+
+        optimizationPage.ShowOptimization("qwen:9b", optimization, true);
+        Check("older measurements keep optional runtime counters unknown",
+            evidenceDetails.Text.Contains("Ollama-reported prompt tokens per run unknown", StringComparison.Ordinal) &&
+            evidenceDetails.Text.Contains("Newly evaluated prompt tokens per run unknown", StringComparison.Ordinal) &&
+            evidenceTable.Items[0].SubItems[2].Text == "—" &&
+            evidenceTable.Items[0].SubItems[3].Text == "—" &&
+            evidenceDetails.Text.Contains("Ollama reported resident memory Unknown total · Unknown VRAM", StringComparison.Ordinal));
+
+        var malformedJson = recordedJson
+            .Replace("\"prompt_tokens\":32", "\"prompt_tokens\":true")
+            .Replace("\"prompt_tokens\":29", "\"prompt_tokens\":9000")
+            .Replace("\"resident_vram_bytes\":0", "\"resident_vram_bytes\":-1")
+            .Replace("6442450944", "9007199254740992");
+        optimizationPage.ShowOptimization("qwen:9b", UtilityJson.ParseOptimization(malformedJson), true);
+        Check("malformed optional counters cannot become observed evidence",
+            evidenceDetails.Text.Contains("Ollama-reported prompt tokens per run unknown, unknown, unknown", StringComparison.Ordinal) &&
+            evidenceDetails.Text.Contains("Newly evaluated prompt tokens per run unknown, unknown, unknown", StringComparison.Ordinal) &&
+            evidenceTable.Items[0].SubItems[3].Text == "—" &&
+            evidenceDetails.Text.Contains("Ollama reported resident memory Unknown total · Unknown VRAM", StringComparison.Ordinal));
+    }
+    // WinForms installs a context automatically. The console runner has no message loop.
+    SynchronizationContext.SetSynchronizationContext(originalContext);
+
     Check("utility report uses owned bridge", controller.UtilityReport().Arguments.Contains("utility-report") && controller.UtilityReport().FileName == ownedInterpreter);
+    Check("normal utility view requests bounded configured model metadata",
+        controller.UtilityReport().Arguments.Contains("--enrich-configured"));
     Check("measurement requires explicit switch", !controller.UtilityOptimize("qwen:9b").Arguments.Contains("--measure") && controller.UtilityOptimize("qwen:9b", true).Arguments.Contains("--measure"));
     Check("context override requires explicit switch", !controller.UtilityApplyContext("qwen:9b", 8192, false).Arguments.Contains("--override") && controller.UtilityApplyContext("qwen:9b", 8192, true).Arguments.Contains("--override"));
 
