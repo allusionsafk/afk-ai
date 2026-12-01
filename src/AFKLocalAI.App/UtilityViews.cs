@@ -71,6 +71,21 @@ public sealed class ModelsFitPage : UserControl
     };
     private readonly Label _recommendation = UtilityViewParts.Body("Checking installed models…");
     private readonly Label _state = UtilityViewParts.Body();
+    private readonly Label _activity = UtilityViewParts.Body();
+    private readonly Label _results = UtilityViewParts.Body();
+    private readonly Label _detailHeading = UtilityViewParts.Section("Why this model?");
+    private readonly SurfacePanel _detailSurface = new();
+    private readonly TextBox _search = new()
+    {
+        AccessibleName = "Find installed models", PlaceholderText = "Name, purpose or quantization",
+        MaxLength = 120, Font = Theme.Font(10), BackColor = Theme.Surface, ForeColor = Theme.PrimaryText
+    };
+    private readonly ComboBox _filter = new()
+    {
+        AccessibleName = "Installed model filter", DropDownStyle = ComboBoxStyle.DropDownList,
+        Font = Theme.Font(10), BackColor = Theme.Surface, ForeColor = Theme.PrimaryText
+    };
+    private readonly FlowLayoutPanel _filterBar = new() { AutoSize = true, WrapContents = true };
     private readonly Label _detailVerdict = new() { AutoSize = true, Font = Theme.Font(10, FontStyle.Bold), ForeColor = Theme.PrimaryText };
     private readonly Label _detailReason = UtilityViewParts.Body();
     private readonly ListView _models = new()
@@ -92,6 +107,10 @@ public sealed class ModelsFitPage : UserControl
     private readonly Button _refresh = Theme.Button("Check again");
     private readonly Button _cancel = Theme.Button("Cancel");
     private UtilityReport? _report;
+    private string? _selectionTag;
+    private bool _busy;
+    private bool _inventoryConfirmed;
+    private bool _updatingRows;
 
     public ModelsFitPage()
     {
@@ -100,8 +119,6 @@ public sealed class ModelsFitPage : UserControl
         BackColor = Theme.Background;
         var stack = UtilityViewParts.Stack();
         UtilityViewParts.Add(stack, UtilityViewParts.Heading("Models & fit"));
-        UtilityViewParts.Add(stack, UtilityViewParts.Body("A clear view of what is installed and what this PC can run."));
-        UtilityViewParts.Add(stack, UtilityViewParts.Section("This PC"));
         var machine = new SurfacePanel { Height = LogicalToDeviceUnits(99), Padding = new Padding(18, 9, 18, 9) };
         var machineGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, BackColor = Theme.Surface };
         machineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));
@@ -113,7 +130,6 @@ public sealed class ModelsFitPage : UserControl
         machineGrid.Controls.Add(HardwareFact("GPU", _gpu), 0, 1);
         machineGrid.Controls.Add(HardwareFact("VRAM", _vram), 1, 1);
         machine.Controls.Add(machineGrid);
-        UtilityViewParts.Add(stack, machine);
         var recommendationSurface = new SurfacePanel { Height = LogicalToDeviceUnits(139), Padding = new Padding(18, 11, 18, 9), Margin = new Padding(0, 11, 0, 0) };
         var recommendationStack = UtilityViewParts.Stack();
         recommendationStack.BackColor = Theme.Surface;
@@ -126,11 +142,23 @@ public sealed class ModelsFitPage : UserControl
         UtilityViewParts.Add(recommendationStack, _state);
         recommendationSurface.Controls.Add(recommendationStack);
         UtilityViewParts.Add(stack, recommendationSurface);
+        UtilityViewParts.Add(stack, _installedHeading);
+        _search.Width = LogicalToDeviceUnits(210);
+        _filter.Width = LogicalToDeviceUnits(156);
+        var findLabel = UtilityViewParts.Body("Find models");
+        findLabel.Margin = new Padding(0, 11, 8, 0);
+        _search.Margin = _filter.Margin = new Padding(0, 8, 8, 0);
+        _filter.Items.AddRange(new object[] { "All installed", "Estimated VRAM fit", "Configured" });
+        _filter.SelectedIndex = 0;
+        var clear = Theme.Button("Clear filters");
+        clear.MinimumSize = new Size(LogicalToDeviceUnits(92), 0);
+        clear.Click += (_, _) => { _filter.SelectedIndex = 0; _search.Clear(); _search.Focus(); };
+        foreach (var control in new Control[] { findLabel, _search, _filter, clear }) _filterBar.Controls.Add(control);
+        UtilityViewParts.Add(stack, _filterBar);
+        UtilityViewParts.Add(stack, _results);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true,
             Margin = new Padding(0, 10, 0, 8) };
         foreach (var button in new[] { _use, _setup, _optimize, _refresh, _cancel }) actions.Controls.Add(button);
-        UtilityViewParts.Add(stack, actions);
-        UtilityViewParts.Add(stack, _installedHeading);
         _models.Columns.Add("Model", 350);
         _models.Columns.Add("Fit at 8K", 125);
         _models.Columns.Add("GPU context", 110);
@@ -144,8 +172,12 @@ public sealed class ModelsFitPage : UserControl
         _models.DrawSubItem += DrawModelCell;
         _models.Resize += (_, _) => ResizeModelColumns();
         UtilityViewParts.Add(stack, _models);
-        UtilityViewParts.Add(stack, UtilityViewParts.Section("Why this model?"));
-        var detailSurface = new SurfacePanel { Height = LogicalToDeviceUnits(194), Padding = new Padding(16, 12, 16, 12), Fill = Theme.Sunken };
+        UtilityViewParts.Add(stack, actions);
+        UtilityViewParts.Add(stack, _activity);
+        UtilityViewParts.Add(stack, _detailHeading);
+        _detailSurface.Height = LogicalToDeviceUnits(194);
+        _detailSurface.Padding = new Padding(16, 12, 16, 12);
+        _detailSurface.Fill = Theme.Sunken;
         var detailLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Theme.Sunken };
         detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -156,11 +188,20 @@ public sealed class ModelsFitPage : UserControl
         detailLayout.Controls.Add(_detailVerdict, 0, 0);
         detailLayout.Controls.Add(_detailReason, 0, 1);
         detailLayout.Controls.Add(_detail, 0, 2);
-        detailSurface.Controls.Add(detailLayout);
-        UtilityViewParts.Add(stack, detailSurface);
+        _detailSurface.Controls.Add(detailLayout);
+        UtilityViewParts.Add(stack, _detailSurface);
+        UtilityViewParts.Add(stack, UtilityViewParts.Section("This PC"));
+        UtilityViewParts.Add(stack, machine);
         Controls.Add(stack);
         Resize += (_, _) => stack.Width = ClientSize.Width - Padding.Horizontal - 18;
-        _models.SelectedIndexChanged += (_, _) => ShowSelection();
+        _models.SelectedIndexChanged += (_, _) =>
+        {
+            if (_updatingRows) return;
+            if (SelectedModel is { } selected) _selectionTag = selected;
+            ShowSelection();
+        };
+        _search.TextChanged += (_, _) => UpdateRows();
+        _filter.SelectedIndexChanged += (_, _) => UpdateRows();
         _use.AccessibleName = "Use selected installed model";
         _setup.AccessibleName = "Set up and install a model";
         _refresh.AccessibleName = "Refresh model fit";
@@ -171,7 +212,19 @@ public sealed class ModelsFitPage : UserControl
         _optimize.Click += (_, _) => { if (SelectedModel is { } tag) OptimizeRequested?.Invoke(tag); };
         _refresh.Click += (_, _) => RefreshRequested?.Invoke();
         _cancel.Click += (_, _) => CancelRequested?.Invoke();
+        UpdateRows();
         SetBusy(false, "");
+    }
+
+    protected override bool ProcessCmdKey(ref Message message, Keys keys)
+    {
+        if (keys == (Keys.Control | Keys.F) && _search.CanFocus)
+        {
+            _search.Focus();
+            _search.SelectAll();
+            return true;
+        }
+        return base.ProcessCmdKey(ref message, keys);
     }
 
     private static Control HardwareFact(string title, Label value)
@@ -230,17 +283,20 @@ public sealed class ModelsFitPage : UserControl
 
     public void SetBusy(bool busy, string message)
     {
-        _state.Text = message;
-        _use.Enabled = !busy && SelectedModel is not null;
-        _setup.Enabled = !busy;
-        _optimize.Enabled = !busy && SelectedModel is not null;
+        _busy = busy;
+        if (!busy && !string.IsNullOrWhiteSpace(message)) _inventoryConfirmed = false;
+        _activity.Text = message;
+        _activity.Visible = !string.IsNullOrWhiteSpace(message);
         _refresh.Enabled = !busy;
         _cancel.Visible = busy;
+        ShowSelection();
     }
 
     public void ShowReport(UtilityReport report)
     {
         _report = report;
+        _inventoryConfirmed = report.InventoryState == "Fresh";
+        _activity.Visible = false;
         _cpu.Text = report.Cpu ?? "Unknown";
         _ram.Text = UtilityViewParts.Gib(report.RamBytes);
         var largestGpu = report.Gpus.OrderByDescending(item => item.VramBytes ?? 0).FirstOrDefault();
@@ -262,54 +318,72 @@ public sealed class ModelsFitPage : UserControl
             ? report.InventoryState == "Fresh"
                 ? "No models are installed. Set up AFK AI to install one."
                 : "The local model service is unavailable. Check again after it starts."
-            : $"{report.Models.Count} installed model{(report.Models.Count == 1 ? "" : "s")}. Fit and GPU context are estimates.";
-        _models.Items.Clear();
-        foreach (var model in report.Models)
-        {
-            var state = model.Configured ? "Configured" : model.Loaded == true ? "Loaded" : "Installed";
-            var gpuContext = model.EstimatedGpuContext is { } ceiling ? $"Up to {UtilityViewParts.Context(ceiling)}" : "—";
-            var item = new ListViewItem(new[] { model.Tag, model.Verdict,
-                gpuContext, UtilityViewParts.Gib(model.WeightsBytes), state }) { Tag = model.Tag, ImageIndex = 0 };
-            _models.Items.Add(item);
-        }
-        _models.Height = LogicalToDeviceUnits(Math.Clamp(32 + _models.Items.Count * 32, 96, 260));
-        _models.Visible = report.Models.Count > 0;
-        _installedHeading.Visible = report.Models.Count > 0;
-        var chosen = report.Recommendation?.Model ?? report.Models.FirstOrDefault()?.Tag;
-        foreach (ListViewItem item in _models.Items)
-            if ((string?)item.Tag == chosen) { item.Selected = true; item.Focused = true; break; }
-        ResizeModelColumns();
-        _setup.Visible = report.Models.Count == 0;
-        _use.Visible = report.Models.Count > 0;
-        _optimize.Visible = report.Models.Count > 0;
+            : report.InventoryState == "Fresh" ? "Fit and GPU context are estimates." :
+                "Installed models could not be verified. Check again before changing the model.";
         _setup.Text = setupChoice is null ? "Set up and install a model" :
             $"Set up and install {setupChoice.Model}";
         UtilityViewParts.Primary(_setup, setupChoice is not null);
+        UpdateRows();
+    }
+
+    private void UpdateRows()
+    {
+        var installed = _report?.Models.Where(model => model.Installed).ToArray() ?? [];
+        if (!installed.Any(model => model.Tag == _selectionTag))
+            _selectionTag = new[] { _report?.Selection.SourceModel, _report?.Recommendation?.Model }
+                .FirstOrDefault(tag => installed.Any(model => model.Tag == tag)) ?? installed.FirstOrDefault()?.Tag;
+        var terms = _search.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var filtered = installed.Where(model =>
+            (_filter.SelectedIndex switch { 1 => model.Verdict == "Fits", 2 => model.Configured, _ => true }) &&
+            terms.All(term => model.Tag.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                model.Purpose?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                model.Quantization?.Contains(term, StringComparison.OrdinalIgnoreCase) == true)).ToArray();
+
+        _updatingRows = true;
+        _models.BeginUpdate();
+        try
+        {
+            _models.Items.Clear();
+            foreach (var model in filtered)
+            {
+                var state = model.Configured ? "Configured" : model.Loaded == true ? "Loaded" : "Installed";
+                var gpuContext = model.EstimatedGpuContext is { } ceiling ? $"Up to {UtilityViewParts.Context(ceiling)}" : "—";
+                var item = new ListViewItem(new[] { model.Tag, model.Verdict, gpuContext,
+                    UtilityViewParts.Gib(model.WeightsBytes), state }) { Tag = model.Tag, ImageIndex = 0 };
+                _models.Items.Add(item);
+                if (model.Tag == _selectionTag) { item.Selected = true; item.Focused = true; }
+            }
+        }
+        finally { _models.EndUpdate(); _updatingRows = false; }
+        bool hasModels = installed.Length > 0;
+        _installedHeading.Visible = _filterBar.Visible = _results.Visible = hasModels;
+        _results.Text = filtered.Length == 0 ? "No installed models match these filters." :
+            $"Showing {filtered.Length} of {installed.Length} installed models";
+        _models.Height = LogicalToDeviceUnits(Math.Clamp(32 + filtered.Length * 32, 96, 228));
+        _models.Visible = filtered.Length > 0;
+        _setup.Visible = !hasModels;
+        _use.Visible = _optimize.Visible = hasModels;
+        ResizeModelColumns();
         ShowSelection();
     }
 
     private void ShowSelection()
     {
         var model = _report?.Models.FirstOrDefault(item => item.Tag == SelectedModel);
-        var setupPlan = _report is { InventoryState: "Fresh", SetupPlan: { } plan } ? plan : null;
-        _use.Enabled = model is { Installed: true } && !_cancel.Visible &&
-            _report?.InventoryState == "Fresh";
+        _use.Enabled = model is { Installed: true } && !_busy && _inventoryConfirmed;
         _optimize.Enabled = _use.Enabled;
-        _detailVerdict.Text = model is null
-            ? setupPlan is null ? "Select a model" : $"Setup choice · {setupPlan.Model}"
-            : $"{model.Tag}  ·  {model.Verdict}";
-        _detailReason.Text = model is null
-            ? setupPlan is not null
-                ? $"{setupPlan.Model} is a hardware-based setup choice at {UtilityViewParts.Context(setupPlan.Context)}. Setup checks again before downloading."
-                : "Select an installed model to inspect its fit evidence."
-            : model.Reason;
-        if (model?.EstimatedGpuContext is { } gpuContext)
+        _setup.Enabled = !_busy;
+        _detailHeading.Visible = _detailSurface.Visible = model is not null;
+        if (model is null) return;
+        _detailVerdict.Text = $"{model.Tag}  ·  {model.Verdict}";
+        _detailReason.Text = model.Reason;
+        if (model.EstimatedGpuContext is { } gpuContext)
         {
             var limit = model.ModelContextLimitKnown ? "Includes the reported model limit." :
                 "Memory estimate only. The model limit is unknown.";
             _detailReason.Text += $"\r\nEstimated GPU context up to {UtilityViewParts.Context(gpuContext)}. {limit}";
         }
-        _detail.Text = model is null ? "" :
+        _detail.Text =
             $"Weights           {UtilityViewParts.Gib(model.WeightsBytes)}  ·  Quantization {model.Quantization ?? "Unknown"}\r\n" +
             $"Context           {UtilityViewParts.Context(model.Context)}  ·  KV cache {UtilityViewParts.Gib(model.KvBytes)} ({model.KvSource ?? "unknown"})\r\n" +
             $"Estimated VRAM    {UtilityViewParts.Gib(model.VramRequiredBytes)}\r\n" +
