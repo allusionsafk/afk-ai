@@ -102,6 +102,11 @@ try
     Check("docker absent maps to install", RecoveryAction.ForCode("PREFLIGHT-DOCKER-NOT-INSTALLED").ActionId == "install-docker");
     Check("remote context is guidance only", !RecoveryAction.ForCode("PREFLIGHT-DOCKER-REMOTE-CONTEXT").Automatic);
     Throws<ArgumentOutOfRangeException>("unknown recovery mapping fails closed", () => RecoveryAction.ForCode("PREFLIGHT-NOT-REAL"));
+    Check("recovery timeout offers a read-only recheck and explains continuing servicing",
+        RecoveryAction.AfterCommand(21) is { ActionId: "retry", Label: "Check again", RequiresElevation: false } followUp &&
+        followUp.Explanation.Contains("Windows may still be applying the change", StringComparison.Ordinal));
+    Check("ordinary recovery exit codes keep the existing follow-up flow",
+        new[] { 0, 1, 10, 20 }.All(exit => RecoveryAction.AfterCommand(exit) is null));
 
     // ---------------------------------------------------------- process specs
     var controller = new ProvisioningController(paths);

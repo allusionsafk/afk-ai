@@ -151,10 +151,34 @@ exit 0
   }
   $failed = Import-InstallerState -Path $path
   Assert-True 'a stalled recovery returns a timeout' $timedOut
-  Assert-Equal 'timed-out recovery records a completed failure' failure $failed.recovery.status
+  Assert-Equal 'timed-out recovery records a distinct outcome' timed-out $failed.recovery.status
   Assert-True 'timed-out recovery records its completion time' ([bool]$failed.recovery.completed_at)
   Assert-True 'timed-out recovery tells the user to check again' ($failed.recovery.error -match 'Check again')
   Assert-Equal 'timed-out recovery leaves live prerequisite status unproved' $null $failed.preflight
+
+  # Exercise the real shell entry point with only the OS command stubbed out.
+  $fixtureInstaller = New-Item -ItemType Directory -Path (Join-Path $dir 'installer')
+  foreach ($file in @('Invoke-Recovery.ps1', 'installer-common.ps1', 'recovery.ps1')) {
+    Copy-Item -LiteralPath (Join-Path $Root "installer/$file") -Destination $fixtureInstaller.FullName
+  }
+  Set-Content -LiteralPath (Join-Path $dir 'ai-common.ps1') -Value @'
+function Invoke-AiProcess {
+  param($FilePath, $ArgumentList, $TimeoutSec, [switch]$TerminateProcessOnly)
+  if ($ArgumentList[0] -eq 'install') {
+    return [pscustomobject]@{ Code = 124; TimedOut = $true; Text = 'fixture timeout' }
+  }
+  return [pscustomobject]@{ Code = 1; TimedOut = $false; Text = 'fixture failure' }
+}
+'@
+  $fixtureEntry = Join-Path $fixtureInstaller.FullName 'Invoke-Recovery.ps1'
+  $timeoutEvents = @(& $fixturePowerShell -NoProfile -NonInteractive -File $fixtureEntry -ActionId install-docker -DataRoot $dir -EventStream)
+  Assert-Equal 'the desktop receives a distinct exit code on timeout' 21 $LASTEXITCODE
+  Assert-True 'timeout events carry the timed-out outcome' ($timeoutEvents -match '"status":"timed-out"')
+  & $fixturePowerShell -NoProfile -NonInteractive -File $fixtureEntry -ActionId update-docker -DataRoot $dir -EventStream | Out-Null
+  Assert-Equal 'ordinary recovery failure keeps the existing exit code' 1 $LASTEXITCODE
+  Assert-Equal 'ordinary recovery failure keeps its persisted status' failure (Import-InstallerState -Path $path).recovery.status
+  & $fixturePowerShell -NoProfile -NonInteractive -File $fixtureEntry -ActionId retry -DataRoot $dir -EventStream | Out-Null
+  Assert-Equal 'read-only retry keeps the existing exit code' 0 $LASTEXITCODE
 } finally {
   Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }

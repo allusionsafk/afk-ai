@@ -1104,7 +1104,17 @@ public sealed class MainForm : Form
         {
             // stderr is streamed live by the runner; re-appending it here would
             // print every error line twice.
-            await _runner.RunAsync(_controller.Recovery(_preflight.Code, recovery.ActionId), AppendProcessLine, _lifetime.Token);
+            var result = await _runner.RunAsync(_controller.Recovery(_preflight.Code, recovery.ActionId), AppendProcessLine, _lifetime.Token);
+            if (RecoveryAction.AfterCommand(result.ExitCode) is { } followUp)
+            {
+                // Clear the old blocker so the next click only reads preflight.
+                _preflight = null;
+                _pendingAction = followUp.ActionId;
+                _primary.Text = followUp.Label;
+                _headline.Text = "A Windows setup step timed out";
+                _setupMessage.Text = followUp.Explanation;
+                return;
+            }
         }
         catch (Win32Exception)
         {
