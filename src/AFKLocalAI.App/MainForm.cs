@@ -257,7 +257,9 @@ public sealed class MainForm : Form
             RenderOptimization();
             await RefreshOptimizationAsync();
         })));
-        navigation.Controls.Add(SideButton("Diagnostics", () => Guard(OpenDiagnosticsAsync)));
+        var diagnostics = SideButton("Diagnostics", () => Guard(OpenDiagnosticsAsync));
+        diagnostics.AccessibleName = "Open diagnostics";
+        navigation.Controls.Add(diagnostics);
         navigation.Controls.Add(SideButton("Data folder", () => OpenPath(_paths.DataRoot)));
         navigation.Controls.Add(NavigationButton(Screen.About, "About", ShowAbout));
         panel.Controls.Add(navigation);
@@ -983,19 +985,6 @@ public sealed class MainForm : Form
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 16) };
         actions.Controls.Add(_primary);
         actions.Controls.Add(_retry);
-        var exploreModels = Theme.Button("Models for this PC");
-        exploreModels.AccessibleName = "Explore models for this PC";
-        exploreModels.Click += (_, _) => Guard(async () =>
-        {
-            if (IsBusy) return;
-            RenderModels();
-            await RefreshModelsAsync();
-        });
-        actions.Controls.Add(exploreModels);
-        var diagnostics = Theme.Button("Diagnostics");
-        diagnostics.AccessibleName = "Open diagnostics";
-        diagnostics.Click += (_, _) => Guard(OpenDiagnosticsAsync);
-        actions.Controls.Add(diagnostics);
 
         var detailsToggle = new Panel { Dock = DockStyle.Top, Height = 34 };
         detailsToggle.Controls.Add(_progressLabel);

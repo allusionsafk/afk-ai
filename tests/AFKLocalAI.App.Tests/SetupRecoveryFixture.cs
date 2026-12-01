@@ -44,6 +44,9 @@ internal static class SetupRecoveryFixture
                 message.Text.StartsWith("The Windows Subsystem for Linux is installed", StringComparison.Ordinal));
             check("setup accessible action follows its visible name",
                 primary.Text == "Repair WSL runtime" && primary.AccessibilityObject.Name == primary.Text);
+            check("setup action row presents recovery and recheck together",
+                primary.Parent?.Controls.OfType<Button>().Select(button => button.Text)
+                    .SequenceEqual(new[] { "Repair WSL runtime", "Check again" }) == true);
 
             if (captureFile is not null)
             {
