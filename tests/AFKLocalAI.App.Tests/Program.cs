@@ -9,6 +9,16 @@ if (args is ["--capture-utility", var captureDirectory])
     return 0;
 }
 
+if (args is ["--capture-setup-recovery", var captureFile])
+{
+    SetupRecoveryFixture.Run((name, passed) =>
+    {
+        if (!passed) throw new InvalidOperationException(name);
+        Console.WriteLine($"PASS {name}");
+    }, captureFile);
+    return 0;
+}
+
 var failures = new List<string>();
 var passed = 0;
 
@@ -39,6 +49,8 @@ Check("canonical executable", product.ExecutableName == "AFKLocalAI.exe", produc
 Check("stable app id", product.AppId == "{8A8A2D4D-CE75-4A2D-A39B-56B4206F93D0}", product.AppId);
 Check("canonical source destination", product.Repository == "https://github.com/allusionsafk/afk-ai", product.Repository);
 Check("canonical support destination", product.SupportUrl == "https://github.com/allusionsafk/afk-ai/issues/new/choose", product.SupportUrl);
+
+SetupRecoveryFixture.Run((name, passed) => Check(name, passed));
 
 var scratch = Path.Combine(root, "build", "dotnet-core-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
@@ -257,7 +269,7 @@ try
     Check("shell exposes accessible setup labels", MainForm.AccessibilityContract.Contains("Prerequisite status") &&
         MainForm.AccessibilityContract.Contains("Setup progress"));
     Check("shell exposes accessible home labels", MainForm.AccessibilityContract.Contains("Product status") &&
-        MainForm.AccessibilityContract.Contains("Primary action") && MainForm.AccessibilityContract.Contains("Activity"));
+        MainForm.AccessibilityContract.Contains("Activity"));
     Check("shell uses the hidden process runner", MainForm.ProcessRunnerType == typeof(HiddenProcessRunner));
 
     Directory.CreateDirectory(Path.Combine(programRoot, "installer"));

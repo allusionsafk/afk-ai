@@ -8,7 +8,7 @@ public sealed class MainForm : Form
 {
     public static IReadOnlySet<string> AccessibilityContract { get; } = new HashSet<string>
     {
-        "Prerequisite status", "Setup progress", "Primary action", "Retry prerequisite check",
+        "Prerequisite status", "Setup progress", "Retry prerequisite check",
         "Open diagnostics", "Open support", "Product status", "Status detail", "Service details",
         "Activity", "Check again", "Stop AFK AI", "Cancel operation", "Download progress",
         "Installed model fit", "Why this model fits", "Use selected installed model",
@@ -52,7 +52,6 @@ public sealed class MainForm : Form
 
     // Setup screen.
     private readonly Label _headline = new() { AutoSize = true, UseMnemonic = false };
-    private readonly Label _subtitle = new() { AutoSize = true, MaximumSize = new Size(780, 0) };
     private readonly TableLayoutPanel _status = new() { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 3 };
     private readonly TextBox _progress = new()
     {
@@ -120,12 +119,10 @@ public sealed class MainForm : Form
         KeyPreview = true;
 
         Controls.Add(BuildShell());
-        _primary.AccessibleName = "Primary action";
         _retry.AccessibleName = "Retry prerequisite check";
         _primary.Click += (_, _) => Guard(RunPrimaryActionAsync);
         _retry.Click += (_, _) => Guard(RefreshPreflightAsync);
 
-        _homePrimary.AccessibleName = "Primary action";
         _homeCheck.AccessibleName = "Check again";
         _homeStop.AccessibleName = "Stop AFK AI";
         _homeCancel.AccessibleName = "Cancel operation";
@@ -157,7 +154,11 @@ public sealed class MainForm : Form
         _optimizationPage.CancelRequested += CancelUtilityOperation;
 
         _refreshTimer.Tick += (_, _) => Guard(OnRefreshTickAsync);
-        _content.Resize += (_, _) => { if (_screen is Screen.Home or Screen.About) SetPagePadding(home: true); };
+        _content.Resize += (_, _) =>
+        {
+            if (_screen is Screen.Home or Screen.About) SetPagePadding(home: true);
+            else if (_screen == Screen.Setup) FitSetupText();
+        };
         Activated += (_, _) => Guard(OnActivatedAsync);
         FormClosing += OnFormClosing;
 
@@ -943,10 +944,7 @@ public sealed class MainForm : Form
         _headline.Text = _state.SetupCompleted ? "Setup & repair" : "Let’s get this PC ready";
         _headline.Font = Theme.Display(28, FontStyle.Bold);
         _headline.ForeColor = Theme.PrimaryText;
-        _subtitle.Text = "AFK AI checks Windows, virtualization, WSL, Docker, and your hardware before it downloads anything large.";
-        _subtitle.Font = Theme.Font(11);
-        _subtitle.ForeColor = Theme.SecondaryText;
-        _subtitle.Margin = new Padding(3, 8, 0, 0);
+        FitSetupText();
 
         _status.AccessibleName = "Prerequisite status";
         _status.BackColor = Theme.Surface;
@@ -969,9 +967,8 @@ public sealed class MainForm : Form
         _progress.Text = "Waiting for the prerequisite check…";
         _setupDownload.Visible = false;
 
-        var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 22) };
+        var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 12) };
         header.Controls.Add(_headline);
-        header.Controls.Add(_subtitle);
         var statusSurface = new SurfacePanel { Dock = DockStyle.Fill, Padding = new Padding(18, 12, 18, 12) };
         statusSurface.Controls.Add(_status);
         var statusHost = new Panel { Dock = DockStyle.Top, Height = 234, Padding = new Padding(0, 0, 0, 22) };
@@ -983,8 +980,7 @@ public sealed class MainForm : Form
         progressHost.Controls.Add(_setupLogSurface);
         progressHost.Controls.Add(_setupDownload);
         SetSetupDetails(false);
-        // The next step sits right under the message that explains it.
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 8, 0, 6) };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 16) };
         actions.Controls.Add(_primary);
         actions.Controls.Add(_retry);
         var exploreModels = Theme.Button("Models for this PC");
@@ -1008,11 +1004,20 @@ public sealed class MainForm : Form
         // Docked top controls stack in reverse order of adding.
         _content.Controls.Add(progressHost);
         _content.Controls.Add(detailsToggle);
+        _content.Controls.Add(statusHost);
         _content.Controls.Add(actions);
         _content.Controls.Add(messageHost);
-        _content.Controls.Add(statusHost);
         _content.Controls.Add(header);
         AcceptButton = _primary;
+    }
+
+    private void FitSetupText()
+    {
+        var available = _content.ClientSize.Width - _content.Padding.Horizontal - _headline.Margin.Horizontal;
+        _headline.MaximumSize = new Size(Math.Clamp(available, 1, LogicalToDeviceUnits(720)), 0);
+        var bodyWidth = Math.Clamp(available, 1, LogicalToDeviceUnits(600));
+        _setupMessage.MaximumSize = new Size(bodyWidth, 0);
+        _setupStage.MaximumSize = _setupMessage.MaximumSize;
     }
 
     /// <summary>The engine's full log is one click away; it opens by itself while setup runs.</summary>
@@ -1063,7 +1068,8 @@ public sealed class MainForm : Form
             ["WSL"] = Component("wsl"), ["Docker"] = Component("docker"), ["Hardware"] = "Checked during setup"
         });
         _progress.Text = string.Join(Environment.NewLine, summary.UserMessage.Concat(new[] { "", $"Reason code: {summary.Code}" }));
-        _setupMessage.Text = StatusPresentation.Reflow(summary.UserMessage);
+        _setupMessage.Text = StatusPresentation.Reflow(
+            summary.UserMessage.SkipWhile(line => line == "AFK AI cannot continue yet."));
         if (summary.Overall == "READY")
         {
             _pendingAction = _state.SetupCompleted ? "repair" : "provision";
@@ -1082,7 +1088,7 @@ public sealed class MainForm : Form
         }
         _pendingAction = recovery.ActionId;
         _primary.Text = recovery.Label;
-        _headline.Text = summary.Overall == "RECOVERABLE_BLOCKER" ? "One step is needed" : "Setup needs your attention";
+        _headline.Text = recovery.Headline ?? "Setup needs your attention";
     }
 
     private async Task RunPrimaryActionAsync()
