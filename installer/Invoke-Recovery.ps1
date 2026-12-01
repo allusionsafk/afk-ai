@@ -51,13 +51,16 @@ try {
     } finally {
       $process.Dispose()
     }
-    if ($exitCode -notin @(0, 10)) { exit 1 }
+    if ($exitCode -notin @(0, 10, 21)) { exit 1 }
     exit $exitCode
   }
 
   Invoke-RecoveryAction -ActionId $ActionId -DataRoot $DataRoot -EventStream:$EventStream
   if ($ActionId -eq 'retry') { exit 0 }
   exit 10
+} catch [TimeoutException] {
+  if (-not $EventStream) { Write-Error $_.Exception.Message -ErrorAction Continue }
+  exit 21
 } catch {
   Write-InstallerEvent -Enabled:$EventStream -EventType 'phase-failure' -Phase 'recovery' -Status 'failure' -Code $ActionId -Message $_.Exception.Message
   if (-not $EventStream) { Write-Error $_.Exception.Message }

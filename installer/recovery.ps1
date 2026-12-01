@@ -115,11 +115,12 @@ function Invoke-RecoveryAction {
     Save-InstallerState -State $state -Path $statePath
     Write-InstallerEvent -Enabled:$EventStream -EventType 'phase-success' -Phase 'recovery' -Status 'success' -Code $ActionId -Message 'Recovery action completed; prerequisites must be checked again.'
   } catch {
-    $state.recovery.status = 'failure'
+    $status = if ($_.Exception -is [TimeoutException]) { 'timed-out' } else { 'failure' }
+    $state.recovery.status = $status
     $state.recovery.completed_at = [DateTime]::UtcNow.ToString('o')
     $state.recovery.error = $_.Exception.Message
     Save-InstallerState -State $state -Path $statePath
-    Write-InstallerEvent -Enabled:$EventStream -EventType 'phase-failure' -Phase 'recovery' -Status 'failure' -Code $ActionId -Message $_.Exception.Message
+    Write-InstallerEvent -Enabled:$EventStream -EventType 'phase-failure' -Phase 'recovery' -Status $status -Code $ActionId -Message $_.Exception.Message
     throw
   }
 }
