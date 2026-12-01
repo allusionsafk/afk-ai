@@ -9,6 +9,13 @@ if (args is ["--capture-utility", var captureDirectory])
     return 0;
 }
 
+if (args is ["--test-model-library"])
+{
+    var failed = false;
+    ModelLibraryFixture.Run((name, pass) => { Console.WriteLine($"{(pass ? "PASS" : "FAIL")} {name}"); failed |= !pass; });
+    return failed ? 1 : 0;
+}
+
 var failures = new List<string>();
 var passed = 0;
 
@@ -39,6 +46,8 @@ Check("canonical executable", product.ExecutableName == "AFKLocalAI.exe", produc
 Check("stable app id", product.AppId == "{8A8A2D4D-CE75-4A2D-A39B-56B4206F93D0}", product.AppId);
 Check("canonical source destination", product.Repository == "https://github.com/allusionsafk/afk-ai", product.Repository);
 Check("canonical support destination", product.SupportUrl == "https://github.com/allusionsafk/afk-ai/issues/new/choose", product.SupportUrl);
+
+ModelLibraryFixture.Run((name, pass) => Check(name, pass));
 
 var scratch = Path.Combine(root, "build", "dotnet-core-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
