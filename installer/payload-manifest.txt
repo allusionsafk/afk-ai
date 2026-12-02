@@ -43,6 +43,7 @@ src/localai/__main__.py
 src/localai/afk_ownership.py
 src/localai/anywhere.py
 src/localai/backup.py
+src/localai/chat_binding.py
 src/localai/cli.py
 src/localai/compose.py
 src/localai/dashboard.py

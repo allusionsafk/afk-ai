@@ -29,7 +29,7 @@ import pytest
 ENTRY = Path(__file__).resolve().parents[1] / "installer" / "afk-payload.py"
 MARKER = "STUB-PAYLOAD-MARKER"
 INTERPRETER_DIR = Path(sys.executable).resolve().parent
-COMMANDS = ("status", "start", "stop", "diagnostics")
+COMMANDS = ("status", "start", "stop", "diagnostics", "chat-identity", "chat-stream")
 
 _STUB_CLI = (
     "COMMANDS = " + repr(COMMANDS) + "\n"

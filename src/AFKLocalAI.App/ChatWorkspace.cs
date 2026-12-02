@@ -18,7 +18,7 @@ internal sealed class ChatWorkspace : UserControl
     private readonly Button _browser = Theme.Button("Open in browser");
     private readonly string _profileDirectory;
     private WebView2? _view;
-    private Uri? _savedRoute;
+    private ChatServiceTransport? _transport;
     private CancellationTokenSource? _connection;
     private int _failedProbes;
     internal Uri? Origin { get; private set; }
@@ -78,6 +78,12 @@ internal sealed class ChatWorkspace : UserControl
         ShowStatus("Chat is unavailable. Check Home for service status.", canRetry: true);
     }
 
+    internal void ShowIdentityUnavailable()
+    {
+        DetachView();
+        ShowStatus("The chat service could not be verified. Reconnect or open chat in your browser.", canRetry: true);
+    }
+
     internal void ShowChecking()
     {
         // A retained view may contain an authenticated conversation. Keep it out of
@@ -91,21 +97,23 @@ internal sealed class ChatWorkspace : UserControl
         if (_connection is not { } connection) return;
         _connection = null;
         connection.Cancel();
-        DetachView(rememberRoute: false);
+        DetachView();
     }
 
-    internal async Task<(string Status, string Code)> ConnectAsync(Uri origin, CancellationToken cancellationToken)
+    internal async Task<(string Status, string Code)> ConnectAsync(ChatServiceInstance instance,
+        ProcessSpec streamCommand, CancellationToken cancellationToken)
     {
-        _viewport.Show();
-        if (_connection is null && _view is not null && Origin == origin)
+        if (_connection is null && _view is not null && _transport is { Invalidated: false } current &&
+            current.Instance == instance)
         {
+            _viewport.Show();
             ShowStatus("Local chat", canRetry: false);
             return ("presented", "RETAINED");
         }
 
         CancelPendingConnection();
         DetachView();
-        Origin = origin;
+        _viewport.Show();
         ShowStatus("Opening local chat…", canRetry: false);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _connection = attempt;
@@ -117,25 +125,37 @@ internal sealed class ChatWorkspace : UserControl
         (string Status, string Code) Fail(string code, string message)
         {
             if (_connection != attempt || attempt.IsCancellationRequested) return ("cancelled", "VISIT_ENDED");
-            DetachView(rememberRoute: false);
+            DetachView();
             ShowStatus(message, canRetry: true);
             return ("failed", code);
         }
 
         try
         {
+            deadline.ThrowIfCancellationRequested();
             using var identity = WindowsIdentity.GetCurrent();
             if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
             {
                 return Fail("ELEVATED_PROCESS", "Embedded chat requires a standard launch. Use your browser to continue.");
             }
+            var transport = _transport = new ChatServiceTransport(instance, streamCommand);
+            var origin = Origin = transport.Origin;
+            transport.Lost += () =>
+            {
+                initialNavigation.TrySetResult(false);
+                if (IsHandleCreated && !IsDisposed)
+                    BeginInvoke(() => { if (transport == _transport && _connection is null) ReportConnectionLoss(); });
+            };
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: _profileDirectory,
                 options: new CoreWebView2EnvironmentOptions("--no-proxy-server --disable-background-networking"))
                 .WaitAsync(deadline);
             deadline.ThrowIfCancellationRequested();
+            var profile = environment.CreateCoreWebView2ControllerOptions();
+            profile.IsInPrivateModeEnabled = true;
+            profile.ProfileName = $"AFK-{Guid.NewGuid():N}";
             var view = _view = new WebView2 { Dock = DockStyle.Fill, AccessibleName = "Local conversation" };
             _viewport.Controls.Add(view);
-            await view.EnsureCoreWebView2Async(environment).WaitAsync(deadline);
+            await view.EnsureCoreWebView2Async(environment, profile).WaitAsync(deadline);
             deadline.ThrowIfCancellationRequested();
             var core = view.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
@@ -159,7 +179,7 @@ internal sealed class ChatWorkspace : UserControl
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += (_, e) =>
             {
-                if (!ChatWorkspacePolicy.AllowsNavigation(origin, e.Request.Uri))
+                if (!ChatWorkspacePolicy.AllowsResource(origin, e.Request.Uri))
                     e.Response = environment.CreateWebResourceResponse(null, 403, "Blocked", "Content-Type: text/plain");
             };
             core.NavigationCompleted += (_, e) =>
@@ -176,24 +196,28 @@ internal sealed class ChatWorkspace : UserControl
                     if (!initialNavigation.TrySetResult(false)) ScheduleConnectionLoss(view);
                 }
             };
-            var target = ChatWorkspacePolicy.AllowsNavigation(origin, _savedRoute?.AbsoluteUri) ? _savedRoute! : origin;
-            core.Navigate(target.AbsoluteUri);
-            if (!await initialNavigation.Task.WaitAsync(deadline))
+            core.Navigate(origin.AbsoluteUri);
+            if (!await initialNavigation.Task.WaitAsync(deadline) || transport.Invalidated)
             {
-                _savedRoute = null;
                 return Fail("CHAT_NAVIGATION_FAILED", "Local chat could not load. Try reconnecting or open it in your browser.");
             }
             deadline.ThrowIfCancellationRequested();
+            _viewport.Show();
             ShowStatus("Local chat", canRetry: false);
             return ("presented", "NAVIGATION_COMPLETED");
         }
-        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { return ("cancelled", "VISIT_ENDED"); }
+        catch (OperationCanceledException) when (attempt.IsCancellationRequested)
+        {
+            if (_connection == attempt) DetachView();
+            return ("cancelled", "VISIT_ENDED");
+        }
         catch (OperationCanceledException)
         {
             return Fail("CHAT_OPEN_TIMEOUT", "Embedded chat took too long to open. Try reconnecting or use your browser.");
         }
         catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or
-            System.Runtime.InteropServices.COMException or DllNotFoundException or WebView2RuntimeNotFoundException)
+            System.Runtime.InteropServices.COMException or System.Net.Sockets.SocketException or
+            DllNotFoundException or WebView2RuntimeNotFoundException)
         {
             var code = error is WebView2RuntimeNotFoundException or DllNotFoundException ? "WEBVIEW_RUNTIME_MISSING" : "WEBVIEW_FAILED";
             return Fail(code, "Embedded chat is unavailable. You can open it in your browser.");
@@ -231,15 +255,15 @@ internal sealed class ChatWorkspace : UserControl
         ConnectionLost?.Invoke();
     }
 
-    private void DetachView(bool rememberRoute = true)
+    private void DetachView()
     {
         if (_view is { } view)
         {
-            if (rememberRoute && Origin is { } origin && ChatWorkspacePolicy.AllowsNavigation(origin, view.Source?.AbsoluteUri))
-                _savedRoute = view.Source;
             _view = null;
             view.Dispose();
         }
+        _transport?.Dispose();
+        _transport = null;
         Origin = null;
         _failedProbes = 0;
     }

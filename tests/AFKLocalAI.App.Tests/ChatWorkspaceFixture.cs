@@ -22,6 +22,10 @@ internal static class ChatWorkspaceFixture
                  })
             check($"chat rejects navigation to {target}", !ChatWorkspacePolicy.AllowsNavigation(new(root), target));
         check("runtime status belongs to the same origin", ChatWorkspacePolicy.ConfigEndpoint(new(root)).AbsoluteUri == root + "api/config");
+        check("local Socket.IO upgrade stays within the bound transport",
+            ChatWorkspacePolicy.AllowsResource(new(root), "ws://127.0.0.1:3000/socket.io/") &&
+            !ChatWorkspacePolicy.AllowsResource(new(root), "ws://127.0.0.1:3001/socket.io/") &&
+            !ChatWorkspacePolicy.AllowsNavigation(new(root), "ws://127.0.0.1:3000/socket.io/"));
         check("readiness probe requires the Open WebUI status", ChatWorkspacePolicy.HasServiceStatus("""{"status":true,"version":"fixture"}"""));
         check("other local responses do not look ready",
             !ChatWorkspacePolicy.HasServiceStatus("""{"status":"true"}""") && !ChatWorkspacePolicy.HasServiceStatus("<html>"));

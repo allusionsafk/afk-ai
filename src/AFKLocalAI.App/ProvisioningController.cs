@@ -41,6 +41,11 @@ public sealed class ProvisioningController
 
     public ProcessSpec Start() => Engine("start", "start");
 
+    internal ProcessSpec ChatIdentity() => Engine("chat-identity", "chat-identity");
+
+    internal ProcessSpec ChatStream(ChatServiceInstance instance) =>
+        Engine("chat-stream", "chat-stream", "--container", instance.Container, "--epoch", instance.Epoch);
+
     /// <summary>Stops only what this installation can prove it owns.</summary>
     public ProcessSpec Stop() => Engine("stop", "stop");
 

@@ -14,6 +14,11 @@ public static class ChatWorkspacePolicy
 
     public static Uri ConfigEndpoint(Uri origin) => new(origin, "api/config");
 
+    public static bool AllowsResource(Uri origin, string? target) =>
+        AllowsNavigation(origin, target) ||
+        (Uri.TryCreate(target, UriKind.Absolute, out var uri) && origin.Scheme == "http" &&
+         uri.Scheme == "ws" && uri.Host == origin.Host && uri.Port == origin.Port && uri.UserInfo.Length == 0);
+
     public static bool HasServiceStatus(string body)
     {
         try

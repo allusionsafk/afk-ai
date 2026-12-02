@@ -643,8 +643,30 @@ public sealed class MainForm : Form
             chat.ShowUnavailable();
             return;
         }
-        _log.Append("chat", "embedded", "attempted", "READINESS_CONFIRMED");
-        var presentation = await chat.ConnectAsync(origin, _lifetime.Token);
+        ChatServiceInstance? instance;
+        var operation = BeginOperation("check-chat-identity");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(operation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(14));
+            var result = await _runner.RunAsync(_controller.ChatIdentity(), cancellationToken: timeout.Token);
+            instance = result.Succeeded ? ChatServiceInstance.Parse(result.StandardOutput) : null;
+        }
+        catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            instance = null;
+        }
+        finally { EndOperation(); }
+
+        if (_screen != Screen.Chat || _lifetime.IsCancellationRequested) return;
+        if (instance is null)
+        {
+            chat.ShowIdentityUnavailable();
+            _log.Append("chat", "embedded", "refused", "CHAT_IDENTITY_UNAVAILABLE");
+            return;
+        }
+        _log.Append("chat", "embedded", "attempted", "INSTANCE_CONFIRMED");
+        var presentation = await chat.ConnectAsync(instance, _controller.ChatStream(instance), _lifetime.Token);
         _log.Append("chat", "embedded", presentation.Status, presentation.Code);
     }
 
