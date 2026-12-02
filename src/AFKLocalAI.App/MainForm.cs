@@ -290,6 +290,7 @@ public sealed class MainForm : Form
 
     private void UpdateNavigation()
     {
+        if (_screen != Screen.Chat) _chat?.CancelPendingConnection();
         foreach (var (screen, button) in _navigation)
         {
             var selected = screen == _screen;
@@ -642,7 +643,9 @@ public sealed class MainForm : Form
             chat.ShowUnavailable();
             return;
         }
-        await chat.ConnectAsync(origin, _lifetime.Token);
+        _log.Append("chat", "embedded", "attempted", "READINESS_CONFIRMED");
+        var presentation = await chat.ConnectAsync(origin, _lifetime.Token);
+        _log.Append("chat", "embedded", presentation.Status, presentation.Code);
     }
 
     private ChatWorkspace RenderChat()
@@ -676,7 +679,22 @@ public sealed class MainForm : Form
         if (IsBusy || _probeInFlight) return;
         var origin = await VerifyChatAsync();
         if (origin is not null && !_lifetime.IsCancellationRequested)
-            OpenExternal(origin.AbsoluteUri);
+        {
+            _log.Append("chat", "browser", "attempted", "READINESS_CONFIRMED");
+            try
+            {
+                OpenExternal(origin.AbsoluteUri);
+                _log.Append("chat", "browser", "handed-off", "SHELL_REQUESTED");
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+            {
+                _log.Append("chat", "browser", "failed", "BROWSER_LAUNCH_FAILED");
+                if (_screen == Screen.Chat)
+                    _chat?.ShowStatus("Windows could not open your browser. Check your default browser and try again.", canRetry: true);
+                else
+                    _homeDetail.Text = "Windows could not open your browser. Check your default browser and try again.";
+            }
+        }
         else if (_screen == Screen.Chat)
             _chat?.ShowUnavailable();
     }
@@ -695,11 +713,11 @@ public sealed class MainForm : Form
         var origin = ChatWorkspacePolicy.QualifiedOrigin(_home, DateTimeOffset.UtcNow);
         if (origin is not null)
         {
-            _log.Append("chat", "open-chat", "opened", "READY");
+            _log.Append("chat", "readiness", "confirmed", "READY");
         }
         else
         {
-            _log.Append("chat", "open-chat", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
+            _log.Append("chat", "readiness", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
         }
         return origin;
     }

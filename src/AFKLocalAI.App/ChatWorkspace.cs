@@ -19,7 +19,7 @@ internal sealed class ChatWorkspace : UserControl
     private readonly string _profileDirectory;
     private WebView2? _view;
     private Uri? _savedRoute;
-    private bool _connecting;
+    private CancellationTokenSource? _connection;
     private int _failedProbes;
     internal Uri? Origin { get; private set; }
 
@@ -86,35 +86,57 @@ internal sealed class ChatWorkspace : UserControl
         ShowStatus("Checking local chat…", canRetry: false, canUseBrowser: false);
     }
 
-    internal async Task ConnectAsync(Uri origin, CancellationToken cancellationToken)
+    internal void CancelPendingConnection()
+    {
+        if (_connection is not { } connection) return;
+        _connection = null;
+        connection.Cancel();
+        DetachView(rememberRoute: false);
+    }
+
+    internal async Task<(string Status, string Code)> ConnectAsync(Uri origin, CancellationToken cancellationToken)
     {
         _viewport.Show();
-        if (_view is not null && Origin == origin)
+        if (_connection is null && _view is not null && Origin == origin)
         {
             ShowStatus("Local chat", canRetry: false);
-            return;
+            return ("presented", "RETAINED");
         }
 
+        CancelPendingConnection();
         DetachView();
         Origin = origin;
-        _connecting = true;
         ShowStatus("Opening local chat…", canRetry: false);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _connection = attempt;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var deadline = timeout.Token;
+        var initialNavigation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        (string Status, string Code) Fail(string code, string message)
+        {
+            if (_connection != attempt || attempt.IsCancellationRequested) return ("cancelled", "VISIT_ENDED");
+            DetachView(rememberRoute: false);
+            ShowStatus(message, canRetry: true);
+            return ("failed", code);
+        }
+
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
             if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
             {
-                ShowStatus("Embedded chat requires a standard launch. Use your browser to continue.", canRetry: true);
-                return;
+                return Fail("ELEVATED_PROCESS", "Embedded chat requires a standard launch. Use your browser to continue.");
             }
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: _profileDirectory,
                 options: new CoreWebView2EnvironmentOptions("--no-proxy-server --disable-background-networking"))
-                .WaitAsync(timeout.Token);
+                .WaitAsync(deadline);
+            deadline.ThrowIfCancellationRequested();
             var view = _view = new WebView2 { Dock = DockStyle.Fill, AccessibleName = "Local conversation" };
             _viewport.Controls.Add(view);
-            await view.EnsureCoreWebView2Async(environment).WaitAsync(timeout.Token);
+            await view.EnsureCoreWebView2Async(environment).WaitAsync(deadline);
+            deadline.ThrowIfCancellationRequested();
             var core = view.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
@@ -143,32 +165,52 @@ internal sealed class ChatWorkspace : UserControl
             core.NavigationCompleted += (_, e) =>
             {
                 if (view != _view) return;
-                if (e.IsSuccess) ShowStatus("Local chat", canRetry: false);
-                else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    BeginInvoke(() => { if (view == _view) ReportConnectionLoss(); });
+                if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                bool loaded = e.IsSuccess && e.HttpStatusCode is >= 200 and < 400;
+                if (!initialNavigation.TrySetResult(loaded) && !loaded) ScheduleConnectionLoss(view);
             };
             core.ProcessFailed += (_, e) =>
             {
                 if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
-                    BeginInvoke(() => { if (view == _view) ReportConnectionLoss(); });
+                {
+                    if (!initialNavigation.TrySetResult(false)) ScheduleConnectionLoss(view);
+                }
             };
             var target = ChatWorkspacePolicy.AllowsNavigation(origin, _savedRoute?.AbsoluteUri) ? _savedRoute! : origin;
             core.Navigate(target.AbsoluteUri);
+            if (!await initialNavigation.Task.WaitAsync(deadline))
+            {
+                _savedRoute = null;
+                return Fail("CHAT_NAVIGATION_FAILED", "Local chat could not load. Try reconnecting or open it in your browser.");
+            }
+            deadline.ThrowIfCancellationRequested();
+            ShowStatus("Local chat", canRetry: false);
+            return ("presented", "NAVIGATION_COMPLETED");
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or
-            System.Runtime.InteropServices.COMException or OperationCanceledException or DllNotFoundException or WebView2RuntimeNotFoundException)
+        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { return ("cancelled", "VISIT_ENDED"); }
+        catch (OperationCanceledException)
         {
-            DetachView();
-            ShowStatus("Embedded chat is unavailable. You can open it in your browser.", canRetry: true);
+            return Fail("CHAT_OPEN_TIMEOUT", "Embedded chat took too long to open. Try reconnecting or use your browser.");
         }
-        finally { _connecting = false; }
+        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or
+            System.Runtime.InteropServices.COMException or DllNotFoundException or WebView2RuntimeNotFoundException)
+        {
+            var code = error is WebView2RuntimeNotFoundException or DllNotFoundException ? "WEBVIEW_RUNTIME_MISSING" : "WEBVIEW_FAILED";
+            return Fail(code, "Embedded chat is unavailable. You can open it in your browser.");
+        }
+        finally { if (_connection == attempt) _connection = null; }
+    }
+
+    private void ScheduleConnectionLoss(WebView2 view)
+    {
+        if (IsHandleCreated && !IsDisposed)
+            BeginInvoke(() => { if (view == _view) ReportConnectionLoss(); });
     }
 
     internal async Task CheckConnectionAsync(CancellationToken cancellationToken)
     {
         var activeView = _view;
-        if (_connecting || activeView is null || Origin is not { } origin) return;
+        if (_connection is not null || activeView is null || Origin is not { } origin) return;
         bool ready;
         try
         {
@@ -189,11 +231,11 @@ internal sealed class ChatWorkspace : UserControl
         ConnectionLost?.Invoke();
     }
 
-    private void DetachView()
+    private void DetachView(bool rememberRoute = true)
     {
         if (_view is { } view)
         {
-            if (Origin is { } origin && ChatWorkspacePolicy.AllowsNavigation(origin, view.Source?.AbsoluteUri))
+            if (rememberRoute && Origin is { } origin && ChatWorkspacePolicy.AllowsNavigation(origin, view.Source?.AbsoluteUri))
                 _savedRoute = view.Source;
             _view = null;
             view.Dispose();
@@ -204,7 +246,11 @@ internal sealed class ChatWorkspace : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) DetachView();
+        if (disposing)
+        {
+            CancelPendingConnection();
+            DetachView();
+        }
         base.Dispose(disposing);
     }
 }
