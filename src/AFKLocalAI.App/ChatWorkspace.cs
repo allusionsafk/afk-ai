@@ -78,8 +78,17 @@ internal sealed class ChatWorkspace : UserControl
         ShowStatus("Chat is unavailable. Check Home for service status.", canRetry: true);
     }
 
+    internal void ShowChecking()
+    {
+        // A retained view may contain an authenticated conversation. Keep it out of
+        // the interaction path until this visit has fresh readiness evidence.
+        _viewport.Hide();
+        ShowStatus("Checking local chat…", canRetry: false, canUseBrowser: false);
+    }
+
     internal async Task ConnectAsync(Uri origin, CancellationToken cancellationToken)
     {
+        _viewport.Show();
         if (_view is not null && Origin == origin)
         {
             ShowStatus("Local chat", canRetry: false);

@@ -634,7 +634,7 @@ public sealed class MainForm : Form
         }
 
         var chat = RenderChat();
-        chat.ShowStatus("Checking local chat…", canRetry: false, canUseBrowser: false);
+        chat.ShowChecking();
         var origin = await VerifyChatAsync();
         if (_screen != Screen.Chat || _lifetime.IsCancellationRequested) return;
         if (origin is null)
