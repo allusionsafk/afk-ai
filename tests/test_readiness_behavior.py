@@ -271,6 +271,75 @@ def test_inference_participates_in_readiness(tmp_path: Path) -> None:
     assert status.inference == readiness.INFERENCE_FAILED
 
 
+@pytest.mark.parametrize(
+    ("http_status", "body", "reason"),
+    [
+        (
+            500,
+            json.dumps(
+                {
+                    "error": "model requires more system memory (9.8 GiB) "
+                    "than is available (5.0 GiB)",
+                    "details": "fixture-private-value",
+                }
+            ),
+            "INFERENCE_MEMORY_PRESSURE",
+        ),
+        (500, json.dumps({"error": "out of memory"}), "INFERENCE_MEMORY_PRESSURE"),
+        (
+            503,
+            json.dumps({"error": "out of memory"}),
+            "INFERENCE_FAILED",
+        ),
+        (500, "<html>out of memory fixture-private-value</html>", "INFERENCE_FAILED"),
+        (
+            500,
+            json.dumps({"error": "configuration mentions out of memory"}),
+            "INFERENCE_FAILED",
+        ),
+        (500, json.dumps({"error": {"message": "out of memory"}}), "INFERENCE_FAILED"),
+        (
+            200,
+            json.dumps({"error": "out of memory"}),
+            "INFERENCE_FAILED",
+        ),
+        (
+            500,
+            json.dumps({"error": "out of memory", "details": "x" * 4096}),
+            "INFERENCE_FAILED",
+        ),
+    ],
+)
+def test_reason_only_classifies_explicit_runtime_memory_refusal(
+    tmp_path: Path, http_status: int, body: str, reason: str
+) -> None:
+    def rejected(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        return http_status, body
+
+    status = _status(_install(tmp_path), inference=rejected)
+
+    assert status.reason == reason
+    assert status.state == readiness.DEGRADED
+    assert status.chat_ready is False
+    assert status.next_action == "diagnostics"
+    assert "fixture-private-value" not in status.to_json()
+    if reason == "INFERENCE_MEMORY_PRESSURE":
+        assert "smaller installed model in Models & fit" in status.message
+
+
+def test_successful_inference_after_memory_refusal_requalifies(tmp_path: Path) -> None:
+    program_root = _install(tmp_path)
+    exhausted = _status(
+        program_root, inference=lambda *a, **k: (500, '{"error":"out of memory"}')
+    )
+    recovered = _status(program_root)
+
+    assert exhausted.reason == "INFERENCE_MEMORY_PRESSURE"
+    assert exhausted.model == recovered.model == AFK_MODEL
+    assert recovered.state == readiness.READY
+    assert recovered.chat_ready is True
+
+
 def test_the_chat_backend_must_reach_the_model(tmp_path: Path) -> None:
     """Host Ollama answering is not enough: chat talks to it from the container."""
     program_root = _install(tmp_path)

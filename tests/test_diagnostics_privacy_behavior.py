@@ -240,6 +240,7 @@ def test_diagnostics_never_run_inference(machine: dict[str, Any]) -> None:
         ("BACKEND_CANNOT_REACH_OLLAMA", {}, "backend_failure"),
         ("MODEL_MISSING", {}, "model_failure"),
         ("INFERENCE_FAILED", {}, "model_failure"),
+        ("INFERENCE_MEMORY_PRESSURE", {}, "model_failure"),
         ("FOREIGN_PROJECT_COLLISION", {}, "foreign_resource_collision"),
         ("PAYLOAD_NOT_FOUND", {}, "corrupt_installation"),
         ("STATUS_ERROR", {}, "unknown"),
