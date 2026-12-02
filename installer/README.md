@@ -107,3 +107,16 @@ installer bytes pass the production lifecycle.
 
 For the user-visible lifecycle, see
 [`docs/install-upgrade-uninstall.md`](../docs/install-upgrade-uninstall.md).
+
+### Embedded chat preview
+
+Start AFK AI with `--embedded-chat` to show Chat in the main window. AFK checks
+local service readiness before opening either Chat or the browser. Chat uses
+the installed Evergreen WebView2 Runtime and an AFK-specific Windows profile.
+Open WebUI still owns the account and conversations. Your regular browser may
+ask you to sign in again.
+
+Use **Reconnect** after the local service returns. AFK can reopen the
+conversation without resending your last message. Use **Open in browser** if
+embedded chat is unavailable or you need to save a file. The normal launch
+continues to open chat in the browser.

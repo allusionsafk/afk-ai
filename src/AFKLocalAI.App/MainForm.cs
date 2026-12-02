@@ -17,9 +17,13 @@ public sealed class MainForm : Form
     };
     public static Type ProcessRunnerType => typeof(HiddenProcessRunner);
 
-    private enum Screen { Setup, Home, Models, Optimization, About }
+    private enum Screen { Setup, Home, Chat, Models, Optimization, About }
 
     private readonly AppPaths _paths;
+    private readonly bool _embeddedChat;
+    private ChatWorkspace? _chat;
+    private DateTimeOffset _lastChatProbe;
+    private bool _chatProbeInFlight;
     private readonly ProductInfo _product;
     private readonly ProvisioningStateStore _stateStore;
     private readonly ProvisioningController _controller;
@@ -95,9 +99,10 @@ public sealed class MainForm : Form
     private bool _homeDetailsExpanded;
     private HomeAction _homeAction = HomeAction.Wait;
 
-    public MainForm(AppPaths paths, ProductInfo product, bool aboutOnly, Icon icon)
+    public MainForm(AppPaths paths, ProductInfo product, bool aboutOnly, Icon icon, bool embeddedChat = false)
     {
         _paths = paths;
+        _embeddedChat = embeddedChat && !aboutOnly;
         _product = product;
         _stateStore = new ProvisioningStateStore(paths);
         _controller = new ProvisioningController(paths);
@@ -238,6 +243,8 @@ public sealed class MainForm : Form
             _refreshTimer.Start();
             await RefreshHomeAsync(qualify: _home.NeedsQualification);
         })));
+        if (_embeddedChat)
+            navigation.Controls.Add(NavigationButton(Screen.Chat, "Chat", () => Guard(OpenChatAsync)));
         navigation.Controls.Add(NavigationButton(Screen.Setup, "Setup & repair", () => Guard(async () =>
         {
             if (IsBusy) return;
@@ -283,6 +290,7 @@ public sealed class MainForm : Form
 
     private void UpdateNavigation()
     {
+        if (_screen != Screen.Chat) _chat?.CancelPendingConnection();
         foreach (var (screen, button) in _navigation)
         {
             var selected = screen == _screen;
@@ -330,6 +338,10 @@ public sealed class MainForm : Form
                     "Something went wrong while AFK AI was working. Check again, or create a diagnostics report for support.",
                     RepairNeeded: false));
             }
+            else if (_screen == Screen.Chat)
+            {
+                _chat?.ShowStatus("Chat could not open. Try reconnecting or use your browser.", canRetry: true);
+            }
             else
             {
                 ShowFailure("Something went wrong", exception.Message);
@@ -357,6 +369,7 @@ public sealed class MainForm : Form
         _operation?.Cancel();
         _utilityOperation?.Cancel();
         _lifetime.Cancel();
+        _chat?.Dispose();
     }
 
     // ------------------------------------------------------------------- home
@@ -567,6 +580,17 @@ public sealed class MainForm : Form
 
     private async Task OnRefreshTickAsync()
     {
+        if (_screen == Screen.Chat)
+        {
+            var chatNow = DateTimeOffset.UtcNow;
+            if (_chat is not { Origin: not null } chat || IsBusy || _chatProbeInFlight ||
+                WindowState == FormWindowState.Minimized || !Visible || chatNow - _lastChatProbe < TimeSpan.FromSeconds(5)) return;
+            _lastChatProbe = chatNow;
+            _chatProbeInFlight = true;
+            try { await chat.CheckConnectionAsync(_lifetime.Token); }
+            finally { _chatProbeInFlight = false; }
+            return;
+        }
         if (_screen != Screen.Home || IsBusy || _probeInFlight || WindowState == FormWindowState.Minimized || !Visible) return;
         var now = DateTimeOffset.UtcNow;
         if (RefreshPolicy.ShouldAutoQualify(_home, _lastAutoQualify, now))
@@ -595,8 +619,88 @@ public sealed class MainForm : Form
         _ => Task.CompletedTask
     };
 
-    /// <summary>Open Chat is a gate: fresh engine evidence first, browser second.</summary>
     private async Task OpenChatAsync()
+    {
+        if (IsBusy || _probeInFlight) return;
+        if (!_embeddedChat)
+        {
+            await OpenChatInBrowserAsync();
+            return;
+        }
+        if (AppModeResolver.Resolve(_state) != AppMode.Home)
+        {
+            RenderSetup();
+            await RefreshPreflightAsync();
+            return;
+        }
+
+        var chat = RenderChat();
+        chat.ShowChecking();
+        var origin = await VerifyChatAsync();
+        if (_screen != Screen.Chat || _lifetime.IsCancellationRequested) return;
+        if (origin is null)
+        {
+            chat.ShowUnavailable();
+            return;
+        }
+        _log.Append("chat", "embedded", "attempted", "READINESS_CONFIRMED");
+        var presentation = await chat.ConnectAsync(origin, _lifetime.Token);
+        _log.Append("chat", "embedded", presentation.Status, presentation.Code);
+    }
+
+    private ChatWorkspace RenderChat()
+    {
+        CancelUtilityOperation();
+        if (_chat is null)
+        {
+            _chat = new ChatWorkspace(_paths.DataRoot);
+            _chat.ReconnectRequested += () => Guard(OpenChatAsync);
+            _chat.BrowserRequested += () => Guard(OpenChatInBrowserAsync);
+            _chat.ConnectionLost += () =>
+            {
+                ApplyObservation(new EngineUnavailable(DateTimeOffset.UtcNow, "Local chat disconnected.", RepairNeeded: false));
+            };
+        }
+        _screen = Screen.Chat;
+        UpdateNavigation();
+        _content.Padding = new Padding(LogicalToDeviceUnits(24), LogicalToDeviceUnits(20), LogicalToDeviceUnits(24), LogicalToDeviceUnits(16));
+        if (_chat.Parent != _content)
+        {
+            _content.Controls.Clear();
+            _content.Controls.Add(_chat);
+        }
+        AcceptButton = null;
+        _refreshTimer.Start();
+        return _chat;
+    }
+
+    private async Task OpenChatInBrowserAsync()
+    {
+        if (IsBusy || _probeInFlight) return;
+        var origin = await VerifyChatAsync();
+        if (origin is not null && !_lifetime.IsCancellationRequested)
+        {
+            _log.Append("chat", "browser", "attempted", "READINESS_CONFIRMED");
+            try
+            {
+                OpenExternal(origin.AbsoluteUri);
+                _log.Append("chat", "browser", "handed-off", "SHELL_REQUESTED");
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+            {
+                _log.Append("chat", "browser", "failed", "BROWSER_LAUNCH_FAILED");
+                if (_screen == Screen.Chat)
+                    _chat?.ShowStatus("Windows could not open your browser. Check your default browser and try again.", canRetry: true);
+                else
+                    _homeDetail.Text = "Windows could not open your browser. Check your default browser and try again.";
+            }
+        }
+        else if (_screen == Screen.Chat)
+            _chat?.ShowUnavailable();
+    }
+
+    /// <summary>Both chat destinations require the same fresh engine evidence.</summary>
+    private async Task<Uri?> VerifyChatAsync()
     {
         var decision = ChatGate.BeforeOpen(_home, DateTimeOffset.UtcNow);
         var operation = BeginOperation("open-chat");
@@ -606,15 +710,16 @@ public sealed class MainForm : Form
         }
         finally { EndOperation(); }
 
-        if (ChatGate.CanOpen(_home, DateTimeOffset.UtcNow))
+        var origin = ChatWorkspacePolicy.QualifiedOrigin(_home, DateTimeOffset.UtcNow);
+        if (origin is not null)
         {
-            _log.Append("chat", "open-chat", "opened", "READY");
-            OpenExternal(_home.Qualified!.ChatUrl);
+            _log.Append("chat", "readiness", "confirmed", "READY");
         }
         else
         {
-            _log.Append("chat", "open-chat", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
+            _log.Append("chat", "readiness", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
         }
+        return origin;
     }
 
     private async Task StartAsync()

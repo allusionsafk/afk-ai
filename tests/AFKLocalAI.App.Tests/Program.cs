@@ -3,6 +3,13 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
+if (args is ["--test-integrated-chat"])
+{
+    var failed = false;
+    ChatWorkspaceFixture.Run((name, pass) => { Console.WriteLine($"{(pass ? "PASS" : "FAIL")} {name}"); failed |= !pass; });
+    return failed ? 1 : 0;
+}
+
 if (args is ["--capture-utility", var captureDirectory])
 {
     UtilityCapture.Run(captureDirectory);
@@ -48,6 +55,7 @@ Check("canonical source destination", product.Repository == "https://github.com/
 Check("canonical support destination", product.SupportUrl == "https://github.com/allusionsafk/afk-ai/issues/new/choose", product.SupportUrl);
 
 ModelLibraryFixture.Run((name, pass) => Check(name, pass));
+ChatWorkspaceFixture.Run((name, pass) => Check(name, pass));
 
 var scratch = Path.Combine(root, "build", "dotnet-core-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
