@@ -90,8 +90,12 @@ def _probe(url: str, *, timeout_sec: float) -> tuple[int, str]:
     return 200, json.dumps({"version": "0.11.0"})
 
 
-def _inference(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
-    return 200, json.dumps({"done": True, "eval_count": 3, "response": "ok"})
+def _inference(
+    url: str, payload: dict[str, Any], *, timeout_sec: float
+) -> tuple[int, str]:
+    return 200, json.dumps(
+        {"model": payload["model"], "done": True, "eval_count": 3, "response": "ok"}
+    )
 
 
 def _status(

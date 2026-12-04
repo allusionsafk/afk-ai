@@ -124,6 +124,7 @@ def _inference(
             # its reasoning block, returning response="".
             return 200, json.dumps(
                 {
+                    "model": payload["model"],
                     "done": True,
                     "eval_count": 8,
                     "response": "",
@@ -131,7 +132,9 @@ def _inference(
                     "done_reason": "length",
                 }
             )
-        return 200, json.dumps({"done": True, "eval_count": 5, "response": text})
+        return 200, json.dumps(
+            {"model": payload["model"], "done": True, "eval_count": 5, "response": text}
+        )
 
     return post
 
@@ -579,12 +582,49 @@ def test_a_model_that_generates_nothing_is_not_ready(tmp_path: Path) -> None:
     def post(
         url: str, payload: dict[str, Any], *, timeout_sec: float
     ) -> tuple[int, str]:
-        return 200, json.dumps({"done": True, "eval_count": 0, "response": ""})
+        return 200, json.dumps(
+            {"model": payload["model"], "done": True, "eval_count": 0, "response": ""}
+        )
 
     status = _status(program_root, inference=post)
 
     assert status.state == readiness.DEGRADED
     assert status.reason == "INFERENCE_FAILED"
+
+
+@pytest.mark.parametrize("reported_model", ["qwen3.5:4b", None, True])
+def test_a_response_without_the_selected_model_cannot_open_chat(
+    tmp_path: Path, reported_model: object
+) -> None:
+    def post(
+        url: str, payload: dict[str, Any], *, timeout_sec: float
+    ) -> tuple[int, str]:
+        return 200, json.dumps(
+            {"model": reported_model, "done": True, "eval_count": 5, "response": "ok"}
+        )
+
+    status = _status(_install(tmp_path), inference=post)
+    assert status.state == readiness.DEGRADED
+    assert not status.chat_ready
+    assert status.reason == "INFERENCE_FAILED"
+    assert status.inference_detail == "inference did not identify the selected model"
+
+
+def test_an_untagged_model_can_reply_with_the_default_tag(tmp_path: Path) -> None:
+    def post(
+        url: str, payload: dict[str, Any], *, timeout_sec: float
+    ) -> tuple[int, str]:
+        return 200, json.dumps(
+            {"model": "custom:latest", "done": True, "eval_count": 5, "response": "ok"}
+        )
+
+    status = _status(
+        _install(tmp_path),
+        configured_model="custom",
+        probe=_probe(models=["custom:latest"]),
+        inference=post,
+    )
+    assert status.state == readiness.READY
 
 
 @pytest.mark.parametrize("done,token_count", [("false", 8), (1, 8), (True, True)])
@@ -594,7 +634,9 @@ def test_malformed_inference_cannot_qualify_chat(
     def post(
         url: str, payload: dict[str, Any], *, timeout_sec: float
     ) -> tuple[int, str]:
-        return 200, json.dumps({"done": done, "eval_count": token_count})
+        return 200, json.dumps(
+            {"model": payload["model"], "done": done, "eval_count": token_count}
+        )
 
     status = _status(_install(tmp_path), inference=post)
 

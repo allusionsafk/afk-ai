@@ -503,6 +503,11 @@ def probe_tiny_inference(
         return InferenceProbe(False, "inference returned an unreadable response")
     if not isinstance(payload, dict):
         return InferenceProbe(False, "inference returned an unexpected response")
+    response_model = payload.get("model")
+    if not isinstance(response_model, str) or response_model.removesuffix(
+        ":latest"
+    ) != model.removesuffix(":latest"):
+        return InferenceProbe(False, "inference did not identify the selected model")
 
     # Success is "the model generated tokens", not "the model produced visible
     # prose". The shipped default is a thinking model: asked for 8 tokens it
