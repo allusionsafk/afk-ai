@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from io import BytesIO
+from struct import error as StructError
+from struct import unpack
 from typing import TypeGuard
 
 GIB = 1024**3
@@ -12,6 +15,10 @@ MAX_BYTES = 2**53 - 1
 MAX_TREE_ROWS = 4096
 MAX_CONTEXT = 16_777_216
 MAX_PARALLEL = 256
+GGUF_PREFIX_BYTES = 256 * 1024
+_GGUF_SCALAR_BYTES = {
+    0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8,
+}
 _QUANT = re.compile(r"(?:^|[._-])((?:UD-)?I?Q\d[A-Z0-9_]*)(?=[.-]|$)", re.I)
 _SHARD = re.compile(r"(.+)-(\d{5})-of-(\d{5})\.gguf\Z", re.I)
 _STANDARD_ATTENTION = frozenset(
@@ -38,6 +45,7 @@ def _count(value: object, maximum: int) -> TypeGuard[int]:
 class QuantArtefact:
     quant: str
     size_bytes: int | None
+    header_path: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.quant, str) or not re.fullmatch(
@@ -130,9 +138,64 @@ def select_artefact(
     else:
         complete = complete and len(files) == 1
     size_bytes = sum(size for _path, size in files if type(size) is int)
-    return QuantArtefact(
-        quant, size_bytes if complete and _count(size_bytes, MAX_BYTES) else None
-    )
+    if not complete or not _count(size_bytes, MAX_BYTES):
+        return QuantArtefact(quant, None)
+    # All parts of a verified shard set have the same prefix. Inspect part one.
+    return QuantArtefact(quant, size_bytes, min(path for path, _size in files))
+
+
+def littlebit_format_version(prefix: bytes) -> int | None:
+    """Read a declared LittleBit format version from a bounded GGUF prefix."""
+    data = prefix[:GGUF_PREFIX_BYTES]
+    stream = BytesIO(data)
+
+    def read_number(width: int) -> int:
+        raw = stream.read(width)
+        if len(raw) != width:
+            raise ValueError("truncated GGUF metadata")
+        return int.from_bytes(raw, "little")
+
+    def skip(count: int) -> None:
+        if count > len(data) - stream.tell():
+            raise ValueError("truncated GGUF value")
+        stream.seek(count, 1)
+
+    def read_key() -> bytes:
+        count = read_number(8)
+        if count > len(data) - stream.tell():
+            raise ValueError("truncated GGUF key")
+        return stream.read(count)
+
+    def skip_value(kind: int) -> None:
+        if kind == 8:  # string
+            skip(read_number(8))
+        elif kind == 9:  # array
+            element_type = read_number(4)
+            count = read_number(8)
+            if element_type == 8:
+                if count > (len(data) - stream.tell()) // 8:
+                    raise ValueError("truncated GGUF string array")
+                for _ in range(count):
+                    skip(read_number(8))
+            else:
+                skip(_GGUF_SCALAR_BYTES[element_type] * count)
+        else:
+            skip(_GGUF_SCALAR_BYTES[kind])
+
+    try:
+        magic, gguf_version, _, metadata_count = unpack("<4sIQQ", stream.read(24))
+        if magic != b"GGUF" or gguf_version not in {2, 3}:
+            return None
+        for _ in range(metadata_count):
+            key = read_key()
+            kind = read_number(4)
+            if key == b"littlebit.format_version" and kind == 4:  # uint32
+                return read_number(4) or None
+            skip_value(kind)
+    except (StructError, ValueError, KeyError):
+        pass
+    # An unrecognized prefix cannot establish runtime compatibility.
+    return None
 
 
 def estimated_weight_gb(total_b: float | None, quant: str) -> float | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
+from struct import pack
 
 import pytest
 
@@ -15,6 +16,92 @@ GIB = 1024**3
 
 def _file(path: str, size: object) -> dict[str, object]:
     return {"type": "file", "path": path, "size": size}
+
+
+def _gguf_string(value: bytes) -> bytes:
+    return pack("<Q", len(value)) + value
+
+
+def _gguf_prefix(*entries: tuple[bytes, int, bytes]) -> bytes:
+    return b"GGUF" + pack("<IQQ", 3, 1, len(entries)) + b"".join(
+        _gguf_string(key) + pack("<I", kind) + value
+        for key, kind, value in entries
+    )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_prepare_stops_on_littlebit_before_pulling(monkeypatch, version) -> None:
+    raw = _gguf_prefix(
+        (b"general.architecture", 8, _gguf_string(b"qwen3")),
+        (b"littlebit.format_version", 4, pack("<I", version)),
+    )
+    monkeypatch.setattr(
+        model_scout, "fetch_hf_tree", lambda repo: [_file("nested/m-Q4_K.gguf", GIB)]
+    )
+    monkeypatch.setattr(model_scout, "fetch_hf_config", lambda repo: _config())
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "1")
+
+    class PartialResponse(BytesIO):
+        status = 206
+        headers = {"Content-Range": f"bytes 0-{len(raw) - 1}/{GIB}"}
+
+    requests = []
+
+    def open_prefix(request, *, timeout):
+        requests.append(request)
+        return PartialResponse(raw)
+
+    monkeypatch.setattr(model_scout, "urlopen", open_prefix)
+    monkeypatch.setattr(
+        model_scout, "run_ollama", lambda *a, **kw: pytest.fail("Ollama pull started")
+    )
+    said = []
+    code = model_scout.prepare_pick(
+        model_scout.parse_model("owner/Model-9B-GGUF"),
+        budget=model_scout.Budget(32, 12, 100),
+        state={"prepared": [], "seen": []},
+        say=said.append,
+        log=[],
+        no_pull=False,
+        stream=False,
+        now=datetime(2026, 12, 13),
+        probe_timeout_sec=5,
+    )
+
+    assert code == 1
+    assert any(f"LittleBit GGUF v{version}" in line for line in said)
+    assert len(requests) == 1
+    assert requests[0].full_url == "https://huggingface.co/owner/Model-9B-GGUF/resolve/main/nested/m-Q4_K.gguf"
+    assert requests[0].get_header("Range", "").startswith("bytes=0-")
+
+
+def test_littlebit_metadata_can_follow_tokenizer_entries() -> None:
+    tokens = pack("<IQ", 8, 2) + _gguf_string(b"uno") + _gguf_string(b"dos")
+    raw = _gguf_prefix(
+        (b"tokenizer.ggml.tokens", 9, tokens),
+        (b"littlebit.format_version", 4, pack("<I", 2)),
+    )
+    assert scout_evidence.littlebit_format_version(raw) == 2
+    assert scout_evidence.littlebit_format_version(raw[:-1]) is None
+
+
+@pytest.mark.parametrize(
+    "status,content_range",
+    [(200, "bytes 0-8/10"), (206, "bytes 1-8/10"), (206, "bytes 0-262144/400000")],
+)
+def test_gguf_probe_ignores_unsuitable_responses(
+    monkeypatch, status, content_range
+) -> None:
+    class Response(BytesIO):
+        headers = {"Content-Range": content_range}
+
+        def read(self, size=-1):
+            pytest.fail("unsuitable response body was read")
+
+    response = Response()
+    response.status = status
+    monkeypatch.setattr(model_scout, "urlopen", lambda *a, **kw: response)
+    assert model_scout.fetch_littlebit_version("owner/model", "m-Q4_K.gguf") is None
 
 
 def _config(**changes: object) -> dict[str, object]:
@@ -40,6 +127,7 @@ def test_selected_quant_uses_all_shards_in_binary_budget_units() -> None:
     assert artifact is not None
     assert artifact.quant == "Q4_K_M"
     assert artifact.size_bytes == 6_442_450_944
+    assert artifact.header_path == "Q4_K_M/model-Q4_K_M-00001-of-00002.gguf"
 
 
 @pytest.mark.parametrize("size", [None, True, False, 0, -1, 1.5, "42", 2**53])
@@ -75,6 +163,7 @@ def test_ambiguous_or_incomplete_quant_has_no_exact_total(paths: list[str]) -> N
     assert artifact is not None
     assert artifact.quant == "Q4_K_M"
     assert artifact.size_bytes is None
+    assert artifact.header_path is None
 
 
 def test_quant_normalization_does_not_split_shard_identity() -> None:
@@ -296,17 +385,30 @@ def test_malformed_config_json_remains_estimated(monkeypatch) -> None:
         assert model_scout.fetch_hf_config("owner/model") is None
 
 
-def test_prepare_pulls_the_quant_that_supplied_its_byte_evidence(monkeypatch) -> None:
+@pytest.mark.parametrize("quant", ["UD-Q4_K_XL", "Q1_0"])
+def test_prepare_pulls_the_quant_that_supplied_its_byte_evidence(
+    monkeypatch, quant
+) -> None:
     from localai.ops import CommandResult
 
     monkeypatch.setattr(
         model_scout,
         "fetch_hf_tree",
         lambda repo: [
-            _file("m-UD-Q4_K_XL.gguf", 6 * GIB),
+            _file(f"m-{quant}.gguf", 6 * GIB),
         ],
     )
     monkeypatch.setattr(model_scout, "fetch_hf_config", lambda repo: _config())
+    # Mentioning the key inside a metadata value does not declare that format.
+    raw = _gguf_prefix(
+        (b"general.description", 8, _gguf_string(b"littlebit.format_version"))
+    )
+
+    class Response(BytesIO):
+        status = 206
+        headers = {"Content-Range": f"bytes 0-{len(raw) - 1}/{6 * GIB}"}
+
+    monkeypatch.setattr(model_scout, "urlopen", lambda *a, **kw: Response(raw))
     monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "1")
     calls = []
 
@@ -328,8 +430,9 @@ def test_prepare_pulls_the_quant_that_supplied_its_byte_evidence(monkeypatch) ->
         probe_timeout_sec=5,
     )
     assert code == 1
-    assert calls == [["pull", "hf.co/owner/Model-9B-GGUF:UD-Q4_K_XL"]] * 4
+    assert calls == [["pull", f"hf.co/owner/Model-9B-GGUF:{quant}"]] * 4
     assert any("selected artefact: 6GB" in line for line in said)
+    assert any("compatibility is unverified" in line for line in said)
     assert not any("SKIPPED" in line for line in logged)
 
 

@@ -12,20 +12,23 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from localai.ops import CommandResult, run_command
 from localai.paths import REPO_ROOT, compose_value, repo_path
 from localai.scout_categories import CATEGORIES, Category, category_by_id
 from localai.scout_evidence import (
+    GGUF_PREFIX_BYTES,
     GIB,
     MAX_CONTEXT,
     MAX_PARALLEL,
     QuantArtefact,
     architecture_kv_gb,
     estimated_weight_gb,
+    littlebit_format_version,
     parse_architecture,
     select_artefact,
 )
@@ -465,6 +468,13 @@ def prepare_pick(
         say("    (--no-pull: skipping the actual download)")
         return 0
 
+    version = fetch_littlebit_version(repo, artefact.header_path) if artefact else None
+    if version is not None:
+        reason = f"LittleBit GGUF v{version} requires a LittleBit-capable loader"
+        say(f"[!] {reason}. Skipping Ollama pull.")
+        log.append(f"- PREPARE FAILED: {pick.id} - {reason}")
+        return 1
+    say("    Ollama compatibility is unverified until the model runs.")
     say(f"[+] Pulling hf.co/{repo}:{quant}  (this is the big step)...")
     pulled = pull_with_retry(repo, quant, stream=stream, say=say)
     if pulled.code != 0:
@@ -676,6 +686,39 @@ def fetch_hf_config(repo: str) -> object | None:
         _validate_hf_repo(repo)
         return _read_hf_json(f"https://huggingface.co/{repo}/resolve/main/config.json")
     except (OSError, ValueError):
+        return None
+
+
+def fetch_littlebit_version(repo: str, path: str | None) -> int | None:
+    if path is None or any(part in {"", ".", ".."} for part in path.split("/")):
+        return None
+    try:
+        _validate_hf_repo(repo)
+        request = Request(
+            f"https://huggingface.co/{repo}/resolve/main/{quote(path, safe='/')}",
+            headers={
+                "User-Agent": "localai-model-scout",
+                "Range": f"bytes=0-{GGUF_PREFIX_BYTES - 1}",
+                "Accept-Encoding": "identity",
+            },
+        )
+        with urlopen(request, timeout=5) as response:
+            if response.status != 206:
+                return None
+            match = re.fullmatch(
+                r"bytes 0-(\d{1,6})/(\d{1,16})",
+                response.headers.get("Content-Range", ""),
+            )
+            if match is None:
+                return None
+            end, total = map(int, match.groups())
+            if end >= min(total, GGUF_PREFIX_BYTES):
+                return None
+            prefix = response.read(end + 1)
+            if len(prefix) != end + 1:
+                return None
+        return littlebit_format_version(prefix)
+    except (OSError, ValueError, HTTPException):
         return None
 
 

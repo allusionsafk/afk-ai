@@ -144,6 +144,10 @@ attention architectures, it derives a conservative f16 KV estimate at the
 requested context and parallel count. Missing or ambiguous metadata retains
 parameter estimates. These checks can reject a download that exceeds the
 memory or disk budget; they do not measure runtime allocation or certify speed.
+Before downloading, Prepare requests at most 256 KiB from the selected GGUF or
+its first shard. A declared LittleBit format version stops the Ollama pull
+because the model needs a LittleBit-capable loader. An unavailable or
+unrecognized header leaves runtime compatibility unverified.
 Scout first ranks discoveries cheaply, then checks at most three remote
 finalists per category and reranks that bounded shortlist using the same
 artifact and architecture evidence. Each repository is checked once per run;
