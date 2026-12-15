@@ -148,7 +148,7 @@ def test_scout_prints_a_section_per_category_with_curated_top(
     assert written["groups"]  # cache handed to the writer
 
 
-def test_scout_lists_dropped_models_for_vram(
+def test_scout_lists_models_excluded_by_the_memory_estimate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     huge = _built("Qwen/Qwen3.5-43B-GGUF", downloads=5000, age_days=5)
@@ -167,7 +167,7 @@ def test_scout_lists_dropped_models_for_vram(
         mode="Scout", now=datetime(2026, 7, 8, 12, 0), probe_timeout_sec=5
     )
 
-    assert any("dropped" in line.lower() and "43B" in line for line in lines)
+    assert any("excluded" in line.lower() and "43B" in line for line in lines)
 
 
 def test_scout_command_alias_is_registered() -> None:

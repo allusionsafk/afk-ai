@@ -167,7 +167,7 @@ function buildScoutCategory(catId, group) {
   if (!group.top) {
     const quiet = document.createElement("div");
     quiet.className = "report-quiet";
-    quiet.textContent = group.why || "No VRAM-feasible pick.";
+    quiet.textContent = group.why || "No recommended model in this shortlist.";
     section.append(quiet);
   } else {
     section.append(buildScoutPick(group.top, { top: true }));
@@ -198,7 +198,7 @@ function buildScoutCategory(catId, group) {
     toggle.innerHTML = `<span class="chev${open ? " open" : ""}">${svg("chevronR", 12)}</span>`;
     const tl = document.createElement("span");
     tl.className = "fold-label";
-    tl.textContent = `${dropped.length} dropped for VRAM`;
+    tl.textContent = `Excluded models (${dropped.length})`;
     toggle.append(tl);
     const flip = () => {
       if (state.scoutDropped.has(catId)) state.scoutDropped.delete(catId);

@@ -117,12 +117,11 @@ def collect_final_scout_groups(
 ) -> dict[str, scout.CategoryResult]:
     """Rerank at most three discovered finalists per category plus curated seeds.
 
-    Metadata is fetched once per exact repository, at most six repositories
-    (12 requests), fairly visiting category first choices before second choices.
-    An eight-second admission window stops starting another repository; an
-    in-flight tree/config pair may outlast it. Failed or unchecked metadata
-    keeps explicitly marked conservative estimates. This is not a total network
-    deadline or exhaustive discovery; persisted evidence is never reused.
+    Check tree and config metadata for at most six exact repositories, visiting
+    category first choices before second choices. Use time left in the same
+    eight-second admission window for up to one selected GGUF prefix per
+    repository. An in-flight request can outlast the window. Failed or unchecked
+    metadata keeps conservative estimates. Persisted evidence is never reused.
     """
     if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
         raise ValueError("invalid parallel slot count")
@@ -172,6 +171,16 @@ def collect_final_scout_groups(
             candidate.id, scout.select_quant_artefact(candidate.id),
             parse_architecture(scout.fetch_hf_config(candidate.id)),
         )
+    littlebit_versions: dict[str, int] = {}
+    for repo, item in evidence.items():
+        if monotonic() - started >= ENRICHMENT_ADMISSION_SECONDS:
+            break
+        if item.artefact is None or item.artefact.header_path is None:
+            continue
+        version = scout.fetch_littlebit_version(repo, item.artefact.header_path)
+        if version is not None:
+            littlebit_versions[repo] = version
+
     results: dict[str, scout.CategoryResult] = {}
     for category in CATEGORIES:
         scored: list[scout.Candidate] = []
@@ -180,6 +189,13 @@ def collect_final_scout_groups(
             scout._curated_candidate(tag) for tag in category.curated
         )]
         for candidate in pool:
+            version = littlebit_versions.get(candidate.id)
+            if version is not None:
+                dropped.append((
+                    candidate.name,
+                    f"LittleBit GGUF v{version} requires a LittleBit-capable loader.",
+                ))
+                continue
             finalized = _final_fit(
                 candidate, budget, category, parallel, evidence.get(candidate.id)
             )

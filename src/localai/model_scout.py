@@ -301,10 +301,10 @@ def collect_model_scout_report(
             say(f"  why: {result.why}")
         if result.dropped:
             shown = result.dropped[:top_n]
-            joined = "; ".join(f"{name} ({reason})" for name, reason in shown)
+            joined = " | ".join(f"{name} ({reason})" for name, reason in shown)
             extra = len(result.dropped) - len(shown)
             suffix = f" (+{extra} more)" if extra > 0 else ""
-            say(f"  dropped {len(result.dropped)} for VRAM: {joined}{suffix}")
+            say(f"  Excluded {len(result.dropped)} model(s). {joined}{suffix}")
     write_scout_groups(groups, now=stamp, budget=budget, parallel=slots)
 
     exit_code = 0
@@ -319,7 +319,7 @@ def collect_model_scout_report(
             say(f"[!] Unknown category '{target}'. Choose one of: {_category_ids()}.")
             exit_code = 2
         elif pick is None:
-            say(f"[i] No VRAM-feasible pick for category '{target}' this run.")
+            say(f"[i] No recommended model for category '{target}' this run.")
         else:
             target_category = category_by_id(target)
             target_ctx = (
@@ -1497,22 +1497,22 @@ def write_model_scout_log(
     lines = [f"## {now.strftime('%Y-%m-%d %H:%M')}  (mode: {mode})"]
     for category in CATEGORIES:
         result = groups[category.id]
-        if result.top is None:
-            lines.append(f"- **{category.label}**: (none) - {result.why}")
-            continue
         top = result.top
-        tag = " [thinking]" if top.reasoning else ""
-        size = "?" if top.size_gb is None else format_num(top.size_gb)
-        runners = ", ".join(runner.name for runner in result.runners_up)
-        lines.append(
-            f"- **{category.label}**: {top.name} | fit:{top.verdict} ~{size}GB | "
-            f"score:{format_num(top.score)}{tag}"
-            + (f" | runners-up: {runners}" if runners else "")
-        )
+        if top is None:
+            lines.append(f"- **{category.label}**: (none) - {result.why}")
+        else:
+            tag = " [thinking]" if top.reasoning else ""
+            size = "?" if top.size_gb is None else format_num(top.size_gb)
+            runners = ", ".join(runner.name for runner in result.runners_up)
+            lines.append(
+                f"- **{category.label}**: {top.name} | fit:{top.verdict} ~{size}GB | "
+                f"score:{format_num(top.score)}{tag}"
+                + (f" | runners-up: {runners}" if runners else "")
+            )
         if result.dropped:
             lines.append(
-                f"  - dropped {len(result.dropped)} for VRAM: "
-                + "; ".join(f"{name} ({reason})" for name, reason in result.dropped)
+                f"  - Excluded {len(result.dropped)} model(s). "
+                + " | ".join(f"{name} ({reason})" for name, reason in result.dropped)
             )
     if pick is not None and mode == "Scout":
         lines.append(f"- TOP PICK (not pulled, Scout mode): {pick.id}")

@@ -19,10 +19,61 @@ GIB = 1024**3
 def no_live_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scout, "fetch_hf_tree", lambda repo: [])
     monkeypatch.setattr(scout, "fetch_hf_config", lambda repo: None)
+    monkeypatch.setattr(scout, "fetch_littlebit_version", lambda repo, path: None)
 
 
 def _candidate(repo: str, downloads: int = 1000) -> scout.Candidate:
     return replace(scout.parse_model(repo), downloads=downloads, age_days=1)
+
+
+def test_prepare_selects_the_next_pick_when_scout_detects_littlebit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    littlebit = _candidate("owner/Little-9B-GGUF", 200000)
+    standard = _candidate("owner/Standard-8B-GGUF")
+    probes: list[tuple[str, str]] = []
+    prepared: list[str] = []
+
+    def probe(repo: str, path: str) -> int | None:
+        probes.append((repo, path))
+        return 1 if repo == littlebit.id else None
+
+    def prepare(pick: scout.Candidate, **kwargs: object) -> int:
+        prepared.append(pick.id)
+        return 0
+
+    monkeypatch.setattr(scout, "repo_path", lambda *parts: tmp_path.joinpath(*parts))
+    monkeypatch.setattr(scout, "get_budget", lambda **kw: scout.Budget(32, 12, 100))
+    monkeypatch.setattr(
+        scout, "discover_candidates", lambda **kw: [littlebit, standard]
+    )
+    monkeypatch.setattr(
+        scout, "fetch_hf_tree", lambda repo: [{
+            "type": "file", "path": "model-Q1_0.gguf",
+            "size": (1 if repo == littlebit.id else 4) * GIB,
+        }],
+    )
+    monkeypatch.setattr(scout, "fetch_littlebit_version", probe)
+    monkeypatch.setattr(scout, "prepare_pick", prepare)
+
+    code, lines = scout.collect_model_scout_report(
+        mode="Prepare", category="chat", now=datetime(2026, 12, 15, 12),
+    )
+
+    assert code == 0
+    assert prepared == [standard.id]
+    assert sorted(probes) == [
+        (littlebit.id, "model-Q1_0.gguf"),
+        (standard.id, "model-Q1_0.gguf"),
+    ]
+    assert any("LittleBit GGUF v1" in line for line in lines)
+    assert all("for VRAM" not in line for line in lines if "LittleBit GGUF" in line)
+    snapshot = scout.read_scout_groups()
+    assert snapshot is not None
+    chat = snapshot["groups"]["chat"]
+    assert chat["top"]["id"] == standard.id
+    assert chat["top"]["runtimeStatus"] == "unverified"
+    assert any("LittleBit GGUF v1" in row["reason"] for row in chat["dropped"])
 
 
 def test_report_rejects_a_name_based_winner_with_oversized_actual_weights(
@@ -99,13 +150,18 @@ def test_shortlist_caps_remote_repositories_and_reuses_across_categories(
     def config(repo: str) -> None:
         calls.append(("config", repo))
 
+    def prefix(repo: str, path: str) -> None:
+        assert path == "model-Q4_K_M.gguf"
+        calls.append(("prefix", repo))
+
     monkeypatch.setattr(scout, "fetch_hf_tree", tree)
     monkeypatch.setattr(scout, "fetch_hf_config", config)
+    monkeypatch.setattr(scout, "fetch_littlebit_version", prefix)
     candidates = [_candidate(f"Qwen/Model{i}-8B-GGUF") for i in range(20)]
     groups = collect_final_scout_groups(scout.Budget(32, 12, 100), candidates)
 
-    assert len(calls) == 6  # same three shared by chat, coding, web-nav
-    assert len(set(calls)) == 6
+    assert len(calls) == 9  # same three shared by chat, coding, web-nav
+    assert len(set(calls)) == 9
     assert groups["chat"].top is not None
     assert groups["chat"].top.id == "Qwen/Model0-8B-GGUF"
     # Input order never changes tie selection or produces another fetch budget.
@@ -114,7 +170,7 @@ def test_shortlist_caps_remote_repositories_and_reuses_across_categories(
         scout.Budget(32, 12, 100), list(reversed(candidates))
     )
     assert reversed_groups == groups
-    assert len(calls) == 6
+    assert len(calls) == 9
 
 
 def test_global_request_cap_fairly_admits_categories_before_second_choices(
@@ -160,13 +216,16 @@ def test_expired_admission_budget_starts_no_more_repository_queries(
     def tree(repo: str) -> list[object]:
         calls.append(("tree", repo))
         moment[0] = 20  # the in-flight request may outlast the admission window
-        return []
+        return [{"path": "model-Q4_K_M.gguf", "size": 4 * GIB, "type": "file"}]
 
     def config(repo: str) -> None:
         calls.append(("config", repo))
 
     monkeypatch.setattr(scout, "fetch_hf_tree", tree)
     monkeypatch.setattr(scout, "fetch_hf_config", config)
+    monkeypatch.setattr(
+        scout, "fetch_littlebit_version", lambda *a: pytest.fail("late header probe")
+    )
     groups = collect_final_scout_groups(scout.Budget(32, 12, 100), [
         _candidate("Qwen/General-8B-GGUF", 200000),
         _candidate("Qwen/Coder-8B-GGUF", 200000),

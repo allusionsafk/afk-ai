@@ -154,12 +154,14 @@ artifact and architecture evidence. Each repository is checked once per run;
 unavailable metadata keeps conservative parameter estimates. Curated fallbacks
 remain unverified, and unknown size is never promoted to an assumed fit. The
 source and conservative f16 KV estimate appear in each recommendation's details.
-Remote enrichment admits at most six repositories (12 metadata requests),
-visiting category first choices before second choices. After an eight-second
-admission window no new repository check starts; in-flight reads can outlast
-that window. Unchecked finalists retain explicitly marked heuristic estimates.
-This is not an exhaustive search or a runtime compatibility, allocation, speed,
-or Ready test. Repository `main` can change between the check and Ollama's download.
+Remote enrichment admits at most six repositories (12 tree and config
+requests), visiting category first choices before second choices. If time remains
+in the eight-second window, Scout checks up to one 256 KiB GGUF prefix per
+admitted repository. A detected LittleBit layout is excluded from the
+recommendations with the loader reason. In-flight reads can outlast the window.
+Unchecked finalists retain explicitly marked heuristic estimates. Runtime
+compatibility, allocation, speed and readiness require testing the actual
+model. Repository `main` can change between the check and Ollama's download.
 
 The dashboard cache is a dated estimate snapshot with its RAM, VRAM, parallel
 count and category contexts. Its fingerprint detects internal inconsistencies;
