@@ -519,6 +519,7 @@ def prepare_pick(
         f"    {gname} generated {new_bench.tokens} tokens at "
         f"{format_num(new_bench.tps)} decode tok/s."
     )
+    say(f"    {new_bench.context_report()}")
 
     baseline = baseline_model()
     base_bench: BenchResult | None = None
@@ -533,6 +534,7 @@ def prepare_pick(
                 f"    {baseline} generated {base_bench.tokens} tokens at "
                 f"{format_num(base_bench.tps)} decode tok/s."
             )
+            say(f"    {base_bench.context_report()}")
 
     verdict = "prepared"
     if base_bench and not base_bench.error and base_bench.tps > 0:
@@ -548,6 +550,9 @@ def prepare_pick(
         f"{format_num(new_bench.tps)} decode tok/s with a requested "
         f"{BENCHMARK_CONTEXT}-token context"
     )
+    log.append(f"  - {gname}. {new_bench.context_report()}")
+    if base_bench and not base_bench.error and base_bench.tps > 0:
+        log.append(f"  - {baseline}. {base_bench.context_report()}")
     if new_bench.proc:
         log.append(f"  - processor after the sample was {new_bench.proc}")
     log.append(f"  - verdict: {verdict}")
@@ -794,6 +799,19 @@ class BenchResult:
     tokens: int
     proc: str
     error: str | None = None
+    loaded_context: int | None = None
+    prompt_tokens: int | None = None
+
+    def context_report(self) -> str:
+        context = (
+            f"{self.loaded_context} tokens" if self.loaded_context is not None
+            else "unavailable"
+        )
+        prompt = (
+            f"The reply reported {self.prompt_tokens} prompt tokens."
+            if self.prompt_tokens is not None else "Prompt token count unavailable."
+        )
+        return f"Ollama's loaded context after the sample was {context}. {prompt}"
 
 
 def _same_model_name(reported: object, requested: str) -> bool:
@@ -803,13 +821,40 @@ def _same_model_name(reported: object, requested: str) -> bool:
     )
 
 
+def _observe_loaded_context(model: str, *, timeout_sec: float) -> int | None:
+    request = Request("http://localhost:11434/api/ps")
+    try:
+        with urlopen(request, timeout=min(timeout_sec, 5)) as response:
+            raw = response.read(MAX_BENCHMARK_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_BENCHMARK_RESPONSE_BYTES:
+            return None
+        payload = json.loads(raw)
+    except (OSError, ValueError, HTTPException, RecursionError):
+        return None
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return None
+    matched = [
+        row for row in rows
+        if isinstance(row, dict) and _same_model_name(row.get("name"), model)
+    ]
+    if len(matched) != 1:
+        return None
+    row = matched[0]
+    reported_model = row.get("model")
+    if reported_model is not None and not _same_model_name(reported_model, model):
+        return None
+    context = row.get("context_length")
+    return context if type(context) is int and 0 < context <= MAX_CONTEXT else None
+
+
 def measure_speed(
     model: str,
     *,
     benchmark_timeout_sec: float = BENCHMARK_TIMEOUT_SEC,
     probe_timeout_sec: float = 30,
 ) -> BenchResult:
-    """Sample decode throughput and read the requested model's processor split."""
+    """Sample decode throughput, then observe the loaded model."""
     body = json.dumps(
         {
             "model": model,
@@ -851,6 +896,12 @@ def measure_speed(
     ):
         return BenchResult(0, 0, "", "Ollama returned invalid generation counters")
     tps = round(eval_count / (eval_duration / 1e9), 1)
+    prompt_count = payload.get("prompt_eval_count")
+    prompt_tokens = (
+        prompt_count if type(prompt_count) is int and 0 <= prompt_count <= MAX_CONTEXT
+        else None
+    )
+    loaded_context = _observe_loaded_context(model, timeout_sec=probe_timeout_sec)
     proc = ""
     listed = run_ollama(["ps"], timeout_sec=probe_timeout_sec)
     rows = listed.stdout.splitlines() if listed.code == 0 else ()
@@ -863,7 +914,10 @@ def measure_speed(
             )
             if match:
                 proc = match.group(0)
-    return BenchResult(tps, eval_count, proc)
+    return BenchResult(
+        tps, eval_count, proc,
+        loaded_context=loaded_context, prompt_tokens=prompt_tokens,
+    )
 
 
 def stop_model(model: str, *, timeout_sec: float = 30) -> None:

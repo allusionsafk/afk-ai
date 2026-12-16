@@ -506,10 +506,16 @@ def test_scout_benchmark_only_uses_the_requested_model_processor(
     payload = {
         "model": "bench:latest", "done": True,
         "eval_count": 48, "eval_duration": 800_000_000,
+        "prompt_eval_count": 27,
     }
     requested = []
 
     def open_sample(request, **kwargs):
+        if request.full_url.endswith("/api/ps"):
+            return BytesIO(json.dumps({"models": [
+                {"name": "bench-other:latest", "context_length": 8192},
+                {"name": "bench:latest", "model": "bench", "context_length": 4096},
+            ]}).encode())
         requested.append(json.loads(request.data))
         return BytesIO(json.dumps(payload).encode())
 
@@ -522,8 +528,52 @@ def test_scout_benchmark_only_uses_the_requested_model_processor(
 
     result = model_scout.measure_speed("bench")
 
-    assert result == model_scout.BenchResult(60, 48, "100% GPU")
+    assert result == model_scout.BenchResult(
+        60, 48, "100% GPU", loaded_context=4096, prompt_tokens=27,
+    )
     assert requested[0]["options"] == {"num_ctx": 8192, "num_predict": 128}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"name": "bench-other:latest", "context_length": 4096}],
+        [{"name": "bench:latest", "model": "other", "context_length": 4096}],
+        [{"name": "bench:latest", "context_length": True}],
+        [{"name": "bench:latest", "context_length": "4096"}],
+        [{"name": "bench", "context_length": 4096},
+         {"name": "bench:latest", "context_length": 8192}],
+        None,
+    ],
+)
+def test_scout_does_not_infer_unsupplied_loaded_context(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, object]] | None,
+) -> None:
+    reply = {
+        "model": "bench", "done": True,
+        "eval_count": 48, "eval_duration": 800_000_000,
+        "prompt_eval_count": True,
+    }
+
+    def open_sample(request, **kwargs):
+        if request.full_url.endswith("/api/ps"):
+            if rows is None:
+                raise TimeoutError
+            return BytesIO(json.dumps({"models": rows}).encode())
+        return BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(model_scout, "urlopen", open_sample)
+    monkeypatch.setattr(
+        model_scout, "run_ollama",
+        lambda args, **kw: CommandResult(tuple(args), 0, "", ""),
+    )
+
+    result = model_scout.measure_speed("bench")
+
+    assert result.error is None
+    assert result.tps == 60
+    assert result.loaded_context is None
+    assert result.prompt_tokens is None
 
 
 def test_scout_benchmark_bounds_the_response_read(
@@ -583,8 +633,12 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
 
     monkeypatch.setattr(model_scout, "run_ollama", fake_run_ollama)
     benches = {
-        "qwen3.7-30b-a3b-grounded": model_scout.BenchResult(45.2, 128, "100% GPU"),
-        "qwen-base": model_scout.BenchResult(39.0, 128, "100% GPU"),
+        "qwen3.7-30b-a3b-grounded": model_scout.BenchResult(
+            45.2, 128, "100% GPU", loaded_context=4096, prompt_tokens=27,
+        ),
+        "qwen-base": model_scout.BenchResult(
+            39.0, 128, "100% GPU", loaded_context=8192, prompt_tokens=29,
+        ),
     }
     monkeypatch.setattr(
         model_scout, "measure_speed", lambda model, **kwargs: benches[model]
@@ -625,6 +679,10 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
         "FROM hf.co/unsloth/Qwen3.7-30B-A3B-GGUF:Q4_K_M"
     )
     assert any("requested 8192-token context" in line for line in logged)
+    assert any("loaded context after the sample was 4096 tokens" in line
+               and "27 prompt tokens" in line for line in logged)
+    assert any("loaded context after the sample was 8192 tokens" in line
+               and "29 prompt tokens" in line for line in logged)
     assert any("qwen-base sampled 39 decode tok/s" in line for line in logged)
     assert any(
         line.startswith("[OK] Prepared qwen3.7-30b-a3b-grounded") for line in said

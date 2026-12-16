@@ -165,9 +165,10 @@ model. Repository `main` can change between the check and Ollama's download.
 
 Prepare reports a decode sample from the selected model with a requested
 8,192-token context and up to 128 generated tokens. It requires completed
-generation and valid Ollama counters. The sample measures decode speed at the
-requested settings. Loaded context and longer-prompt performance need separate
-runtime measurements.
+generation and valid Ollama counters. Scout reports the prompt token count
+Ollama returns and reads the matching model's loaded context after the sample.
+Either value can be unavailable. Longer-prompt performance needs a separate
+runtime measurement.
 
 The dashboard cache is a dated estimate snapshot with its RAM, VRAM, parallel
 count and category contexts. Its fingerprint detects internal inconsistencies;
