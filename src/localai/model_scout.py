@@ -388,7 +388,7 @@ def prepare_pick(
     probe_timeout_sec: int,
     num_ctx: int = DEFAULT_GROUNDED_CTX,
 ) -> int:
-    """Pull + ground + benchmark the pick. Never touches the Open WebUI default."""
+    """Prepare the pick and sample it when the local runtime has no loaded models."""
     try:
         _validate_hf_repo(pick.id)
     except ValueError:
@@ -504,6 +504,15 @@ def prepare_pick(
         log.append(f"- PREPARE FAILED: {pick.id} - {reason}")
         return 1
 
+    prepared_line = f"- PREPARED: {gname}  FROM hf.co/{repo}:{quant}"
+    deferred = _benchmark_deferral(timeout_sec=probe_timeout_sec)
+    if deferred:
+        if pick.id not in state["prepared"]:
+            state["prepared"].append(pick.id)
+        log.extend([prepared_line, f"  - benchmark deferred: {deferred}"])
+        say(f"[OK] Prepared {gname}. Benchmark deferred: {deferred}.")
+        return 0
+
     say(f"[+] Sampling {gname} at a requested {BENCHMARK_CONTEXT}-token context.")
     new_bench = measure_speed(gname, probe_timeout_sec=probe_timeout_sec)
     # Free the new model from RAM BEFORE loading the baseline. Two big models
@@ -523,7 +532,13 @@ def prepare_pick(
 
     baseline = baseline_model()
     base_bench: BenchResult | None = None
-    if model_present(baseline, timeout_sec=probe_timeout_sec):
+    baseline_available = model_present(baseline, timeout_sec=probe_timeout_sec)
+    baseline_deferred = ""
+    if baseline_available:
+        baseline_deferred = _benchmark_deferral(timeout_sec=probe_timeout_sec)
+    if baseline_deferred:
+        say(f"[i] Baseline benchmark deferred: {baseline_deferred}.")
+    elif baseline_available:
         say(f"[+] Sampling the default ({baseline}) at the same context request.")
         base_bench = measure_speed(baseline, probe_timeout_sec=probe_timeout_sec)
         stop_model(baseline, timeout_sec=probe_timeout_sec)
@@ -544,13 +559,15 @@ def prepare_pick(
         )
     if pick.id not in state["prepared"]:
         state["prepared"].append(pick.id)
-    log.append(f"- PREPARED: {gname}  FROM hf.co/{repo}:{quant}")
+    log.append(prepared_line)
     log.append(
         f"  - sampled {new_bench.tokens} generated tokens at "
         f"{format_num(new_bench.tps)} decode tok/s with a requested "
         f"{BENCHMARK_CONTEXT}-token context"
     )
     log.append(f"  - {gname}. {new_bench.context_report()}")
+    if baseline_deferred:
+        log.append(f"  - baseline benchmark deferred: {baseline_deferred}")
     if base_bench and not base_bench.error and base_bench.tps > 0:
         log.append(f"  - {baseline}. {base_bench.context_report()}")
     if new_bench.proc:
@@ -821,7 +838,7 @@ def _same_model_name(reported: object, requested: str) -> bool:
     )
 
 
-def _observe_loaded_context(model: str, *, timeout_sec: float) -> int | None:
+def _loaded_models(*, timeout_sec: float) -> list[object] | None:
     request = Request("http://localhost:11434/api/ps")
     try:
         with urlopen(request, timeout=min(timeout_sec, 5)) as response:
@@ -832,8 +849,25 @@ def _observe_loaded_context(model: str, *, timeout_sec: float) -> int | None:
     except (OSError, ValueError, HTTPException, RecursionError):
         return None
     rows = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        return None
+    return rows if isinstance(rows, list) else None
+
+
+def _benchmark_deferral(*, timeout_sec: float) -> str:
+    # Generation uses the local HTTP API. Do not combine its samples with
+    # CLI list/stop commands when OLLAMA_HOST may point at another server.
+    host = os.environ.get("OLLAMA_HOST", "")
+    if host not in {"", "localhost:11434", "http://localhost:11434"}:
+        return "OLLAMA_HOST differs from the local benchmark address"
+    rows = _loaded_models(timeout_sec=timeout_sec)
+    if rows is None:
+        return "could not verify whether Ollama has loaded models"
+    if rows:
+        return "Ollama already has a model loaded"
+    return ""
+
+
+def _observe_loaded_context(model: str, *, timeout_sec: float) -> int | None:
+    rows = _loaded_models(timeout_sec=timeout_sec) or []
     matched = [
         row for row in rows
         if isinstance(row, dict) and _same_model_name(row.get("name"), model)

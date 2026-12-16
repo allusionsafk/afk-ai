@@ -170,6 +170,11 @@ Ollama returns and reads the matching model's loaded context after the sample.
 Either value can be unavailable. Longer-prompt performance needs a separate
 runtime measurement.
 
+Prepare skips a benchmark when Ollama reports a loaded model, its running-model
+list cannot be verified, or the CLI is configured for a different address.
+The prepared model remains available. Scout checks again before loading the
+baseline for comparison.
+
 The dashboard cache is a dated estimate snapshot with its RAM, VRAM, parallel
 count and category contexts. Its fingerprint detects internal inconsistencies;
 it does not authenticate upstream metadata or verify the current machine. Old

@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from urllib.request import Request
 
 import pytest
 
@@ -18,6 +19,7 @@ def no_live_scout_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     # supply real tree fixtures below; no behavior test should reach live HF.
     monkeypatch.setattr(model_scout, "fetch_hf_tree", lambda repo: [])
     monkeypatch.setattr(model_scout, "fetch_hf_config", lambda repo: None)
+    monkeypatch.setattr(model_scout, "fetch_littlebit_version", lambda *args: None)
 
 
 def test_model_scout_parse_and_fit_moe_candidate() -> None:
@@ -305,6 +307,10 @@ def test_prepare_pick_threads_num_ctx_to_modelfile(
         model_scout, "repo_path", lambda *parts: tmp_path.joinpath(*parts)
     )
     _stub_selected_metadata(monkeypatch, "Q4_K_M")
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    monkeypatch.setattr(
+        model_scout, "urlopen", lambda *args, **kwargs: BytesIO(b'{"models": []}')
+    )
     monkeypatch.setattr(model_scout, "baseline_model", lambda: "qwen-base")
     monkeypatch.setattr(model_scout, "model_present", lambda model, **kwargs: False)
     monkeypatch.setattr(model_scout, "stop_model", lambda model, **kwargs: None)
@@ -604,8 +610,27 @@ def test_scout_only_benchmarks_an_exact_installed_baseline(
     assert model_scout.model_present("bench-other")
 
 
+@pytest.mark.parametrize(
+    ("inventories", "host", "expected_samples", "deferred_reason"),
+    [
+        ([[], []], None, 2, ""),
+        ([[], []], "http://localhost:11434", 2, ""),
+        ([[{"name": "qwen-base:latest"}]], None, 0, "already has a model loaded"),
+        ([None], None, 0, "could not verify"),
+        ([{}], None, 0, "could not verify"),
+        ([[], [{"name": "qwen3.7-30b-a3b-grounded:latest"}]], None, 1,
+         "already has a model loaded"),
+        ([], "http://remote.invalid:11434", 0, "OLLAMA_HOST"),
+        ([], "http://", 0, "OLLAMA_HOST"),
+    ],
+)
 def test_prepare_pick_pulls_grounds_benchmarks_and_records(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    inventories: list[object],
+    host: str | None,
+    expected_samples: int,
+    deferred_reason: str,
 ) -> None:
     pick = _eligible_candidate()
     state: dict[str, list[str]] = {"prepared": [], "seen": []}
@@ -617,6 +642,21 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
         model_scout, "repo_path", lambda *parts: tmp_path.joinpath(*parts)
     )
     _stub_selected_metadata(monkeypatch, "Q4_K_M")
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    if host is not None:
+        monkeypatch.setenv("OLLAMA_HOST", host)
+    inventory = iter(inventories)
+
+    def read_inventory(request: Request, *, timeout: float) -> BytesIO:
+        assert request.full_url == "http://localhost:11434/api/ps"
+        assert timeout == 5
+        calls.append(("inventory", ()))
+        rows = next(inventory)
+        if rows is None:
+            raise TimeoutError
+        return BytesIO(json.dumps({"models": rows}).encode())
+
+    monkeypatch.setattr(model_scout, "urlopen", read_inventory)
     monkeypatch.setattr(model_scout, "baseline_model", lambda: "qwen-base")
     monkeypatch.setattr(
         model_scout, "model_present", lambda model, **kwargs: model == "qwen-base"
@@ -640,9 +680,11 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
             39.0, 128, "100% GPU", loaded_context=8192, prompt_tokens=29,
         ),
     }
-    monkeypatch.setattr(
-        model_scout, "measure_speed", lambda model, **kwargs: benches[model]
-    )
+    def measure_speed(model: str, **kwargs: object) -> model_scout.BenchResult:
+        calls.append(("sample", (model,)))
+        return benches[model]
+
+    monkeypatch.setattr(model_scout, "measure_speed", measure_speed)
 
     code = model_scout.prepare_pick(
         pick,
@@ -671,22 +713,34 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
     assert "PARAMETER top_k 20" in content  # qwen sampling
     assert "TEMPLATE" in content  # qwen chat template
     assert 'SYSTEM """You are a precise, grounded assistant.' in content
-    # New model is unloaded before the baseline benchmark loads (RAM safety).
-    assert calls.count(("stop", ("qwen3.7-30b-a3b-grounded",))) == 1
-    assert ("stop", ("qwen-base",)) in calls
+    sample_order = ["qwen3.7-30b-a3b-grounded", "qwen-base"][:expected_samples]
+    expected_bench_calls = []
+    for index in range(len(inventories)):
+        expected_bench_calls.append(("inventory", ()))
+        if index < expected_samples:
+            expected_bench_calls.extend([
+                ("sample", (sample_order[index],)), ("stop", (sample_order[index],)),
+            ])
+    assert [call for call in calls if call[0] != "ollama"] == expected_bench_calls
     assert logged[0] == (
         "- PREPARED: qwen3.7-30b-a3b-grounded  "
         "FROM hf.co/unsloth/Qwen3.7-30B-A3B-GGUF:Q4_K_M"
     )
-    assert any("requested 8192-token context" in line for line in logged)
-    assert any("loaded context after the sample was 4096 tokens" in line
-               and "27 prompt tokens" in line for line in logged)
-    assert any("loaded context after the sample was 8192 tokens" in line
-               and "29 prompt tokens" in line for line in logged)
-    assert any("qwen-base sampled 39 decode tok/s" in line for line in logged)
     assert any(
         line.startswith("[OK] Prepared qwen3.7-30b-a3b-grounded") for line in said
     )
+    if deferred_reason:
+        assert any("deferred" in line and deferred_reason in line for line in logged)
+    if expected_samples == 0:
+        assert not any("decode tok/s" in line for line in logged)
+        return
+    assert any("requested 8192-token context" in line for line in logged)
+    assert any("loaded context after the sample was 4096 tokens" in line
+               and "27 prompt tokens" in line for line in logged)
+    if expected_samples == 2:
+        assert any("loaded context after the sample was 8192 tokens" in line
+                   and "29 prompt tokens" in line for line in logged)
+        assert any("qwen-base sampled 39 decode tok/s" in line for line in logged)
 
 
 def test_prepare_pick_reports_pull_failure(
