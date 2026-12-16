@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -464,6 +465,95 @@ def test_prepare_pick_skips_pull_when_disk_is_low() -> None:
     assert logged == ["- SKIPPED pull (low disk): unsloth/Qwen3.7-30B-A3B-GGUF"]
 
 
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"done": False},
+        {"model": "different-model:latest"},
+        {"eval_count": True},
+        {"eval_count": 129},
+        {"eval_duration": "800000000"},
+        {"eval_duration": 0},
+    ],
+)
+def test_scout_benchmark_rejects_unqualified_metrics(
+    monkeypatch: pytest.MonkeyPatch, override: dict[str, object],
+) -> None:
+    payload = {
+        "model": "bench:latest", "done": True,
+        "eval_count": 48, "eval_duration": 800_000_000,
+        **override,
+    }
+    monkeypatch.setattr(
+        model_scout, "urlopen",
+        lambda *a, **kw: BytesIO(json.dumps(payload).encode()),
+    )
+    monkeypatch.setattr(
+        model_scout, "run_ollama",
+        lambda *a, **kw: pytest.fail("invalid sample reached processor inspection"),
+    )
+
+    result = model_scout.measure_speed("bench")
+
+    assert result.error
+    assert result.tps == 0
+    assert result.tokens == 0
+
+
+def test_scout_benchmark_only_uses_the_requested_model_processor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "model": "bench:latest", "done": True,
+        "eval_count": 48, "eval_duration": 800_000_000,
+    }
+    requested = []
+
+    def open_sample(request, **kwargs):
+        requested.append(json.loads(request.data))
+        return BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(model_scout, "urlopen", open_sample)
+    listing = "bench:latest abc 4GB 100% GPU\nbench-other:latest def 4GB 100% CPU"
+    monkeypatch.setattr(
+        model_scout, "run_ollama",
+        lambda args, **kw: CommandResult(tuple(args), 0, listing, ""),
+    )
+
+    result = model_scout.measure_speed("bench")
+
+    assert result == model_scout.BenchResult(60, 48, "100% GPU")
+    assert requested[0]["options"] == {"num_ctx": 8192, "num_predict": 128}
+
+
+def test_scout_benchmark_bounds_the_response_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OversizedResponse(BytesIO):
+        def read(self, size=-1):
+            assert size == model_scout.MAX_BENCHMARK_RESPONSE_BYTES + 1
+            return b" " * size
+
+    monkeypatch.setattr(model_scout, "urlopen", lambda *a, **kw: OversizedResponse())
+
+    result = model_scout.measure_speed("bench")
+
+    assert result.error and "exceeded the limit" in result.error
+
+
+def test_scout_only_benchmarks_an_exact_installed_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = "NAME ID SIZE MODIFIED\nbench-other:latest def 4GB yesterday"
+    monkeypatch.setattr(
+        model_scout, "run_ollama",
+        lambda args, **kw: CommandResult(tuple(args), 0, listing, ""),
+    )
+
+    assert not model_scout.model_present("bench")
+    assert model_scout.model_present("bench-other")
+
+
 def test_prepare_pick_pulls_grounds_benchmarks_and_records(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -493,8 +583,8 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
 
     monkeypatch.setattr(model_scout, "run_ollama", fake_run_ollama)
     benches = {
-        "qwen3.7-30b-a3b-grounded": model_scout.BenchResult(45.2, 300, "100% GPU"),
-        "qwen-base": model_scout.BenchResult(39.0, 300, "100% GPU"),
+        "qwen3.7-30b-a3b-grounded": model_scout.BenchResult(45.2, 128, "100% GPU"),
+        "qwen-base": model_scout.BenchResult(39.0, 128, "100% GPU"),
     }
     monkeypatch.setattr(
         model_scout, "measure_speed", lambda model, **kwargs: benches[model]
@@ -528,15 +618,16 @@ def test_prepare_pick_pulls_grounds_benchmarks_and_records(
     assert "TEMPLATE" in content  # qwen chat template
     assert 'SYSTEM """You are a precise, grounded assistant.' in content
     # New model is unloaded before the baseline benchmark loads (RAM safety).
-    assert ("stop", ("qwen3.7-30b-a3b-grounded",)) in calls
+    assert calls.count(("stop", ("qwen3.7-30b-a3b-grounded",))) == 1
     assert ("stop", ("qwen-base",)) in calls
     assert logged[0] == (
         "- PREPARED: qwen3.7-30b-a3b-grounded  "
         "FROM hf.co/unsloth/Qwen3.7-30B-A3B-GGUF:Q4_K_M"
     )
-    assert any("FASTER than qwen-base (45.2 vs 39 tok/s)" in line for line in logged)
+    assert any("requested 8192-token context" in line for line in logged)
+    assert any("qwen-base sampled 39 decode tok/s" in line for line in logged)
     assert any(
-        line.startswith("[OK] qwen3.7-30b-a3b-grounded is ready") for line in said
+        line.startswith("[OK] Prepared qwen3.7-30b-a3b-grounded") for line in said
     )
 
 

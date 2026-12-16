@@ -163,6 +163,12 @@ Unchecked finalists retain explicitly marked heuristic estimates. Runtime
 compatibility, allocation, speed and readiness require testing the actual
 model. Repository `main` can change between the check and Ollama's download.
 
+Prepare reports a decode sample from the selected model with a requested
+8,192-token context and up to 128 generated tokens. It requires completed
+generation and valid Ollama counters. The sample measures decode speed at the
+requested settings. Loaded context and longer-prompt performance need separate
+runtime measurements.
+
 The dashboard cache is a dated estimate snapshot with its RAM, VRAM, parallel
 count and category contexts. Its fingerprint detects internal inconsistencies;
 it does not authenticate upstream metadata or verify the current machine. Old

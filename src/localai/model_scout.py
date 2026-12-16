@@ -60,6 +60,9 @@ FAMILIES = (
 PULL_TIMEOUT_SEC = 7200
 CREATE_TIMEOUT_SEC = 1200
 BENCHMARK_TIMEOUT_SEC = 420
+BENCHMARK_CONTEXT = 8192
+BENCHMARK_OUTPUT_TOKENS = 128
+MAX_BENCHMARK_RESPONSE_BYTES = 256 * 1024
 FALLBACK_BASELINE = "qwen3.6-35b-a3b-grounded"
 # Context a grounded wrapper bakes when no category ctx is given. Prepared tags
 # at other sizes carry a "-NNk" suffix so warm/UI stay coherent (constraint #2).
@@ -501,43 +504,52 @@ def prepare_pick(
         log.append(f"- PREPARE FAILED: {pick.id} - {reason}")
         return 1
 
-    say(f"[+] Benchmarking {gname} on your GPU...")
+    say(f"[+] Sampling {gname} at a requested {BENCHMARK_CONTEXT}-token context.")
     new_bench = measure_speed(gname, probe_timeout_sec=probe_timeout_sec)
     # Free the new model from RAM BEFORE loading the baseline. Two big models
     # loaded at once exhausted RAM and took down Docker/WSL2 on this 32GB box
     # (2026-06-13, 21GB Q4 build).
     stop_model(gname, timeout_sec=probe_timeout_sec)
     if new_bench.error or new_bench.tps <= 0:
-        reason = new_bench.error or "no tokens generated"
+        reason = new_bench.error or "no reportable decode rate"
         say(f"[!] benchmark failed for {gname}: {reason}")
         log.append(f"- PREPARE FAILED: {gname} benchmark failed: {reason}")
         return 1
-    say(f"    {gname}: {format_num(new_bench.tps)} tok/s  ({new_bench.proc})")
+    say(
+        f"    {gname} generated {new_bench.tokens} tokens at "
+        f"{format_num(new_bench.tps)} decode tok/s."
+    )
 
     baseline = baseline_model()
     base_bench: BenchResult | None = None
     if model_present(baseline, timeout_sec=probe_timeout_sec):
-        say(f"[+] Benchmarking your current default ({baseline}) for comparison...")
+        say(f"[+] Sampling the default ({baseline}) at the same context request.")
         base_bench = measure_speed(baseline, probe_timeout_sec=probe_timeout_sec)
-        say(f"    {baseline}: {format_num(base_bench.tps)} tok/s  ({base_bench.proc})")
-    stop_model(gname, timeout_sec=probe_timeout_sec)
-    stop_model(baseline, timeout_sec=probe_timeout_sec)
+        stop_model(baseline, timeout_sec=probe_timeout_sec)
+        if base_bench.error or base_bench.tps <= 0:
+            say(f"[i] Baseline decode sample unavailable for {baseline}.")
+        else:
+            say(
+                f"    {baseline} generated {base_bench.tokens} tokens at "
+                f"{format_num(base_bench.tps)} decode tok/s."
+            )
 
     verdict = "prepared"
-    if base_bench and base_bench.tps > 0:
-        relation = "FASTER than" if new_bench.tps >= base_bench.tps else "slower than"
+    if base_bench and not base_bench.error and base_bench.tps > 0:
         verdict = (
-            f"{relation} {baseline} "
-            f"({format_num(new_bench.tps)} vs {format_num(base_bench.tps)} tok/s)"
+            f"{gname} sampled {format_num(new_bench.tps)} decode tok/s and "
+            f"{baseline} sampled {format_num(base_bench.tps)} decode tok/s"
         )
     if pick.id not in state["prepared"]:
         state["prepared"].append(pick.id)
-    base_tps = format_num(base_bench.tps) if base_bench else "?"
     log.append(f"- PREPARED: {gname}  FROM hf.co/{repo}:{quant}")
     log.append(
-        f"  - benchmark: {format_num(new_bench.tps)} tok/s, {new_bench.proc}; "
-        f"baseline {baseline} = {base_tps} tok/s"
+        f"  - sampled {new_bench.tokens} generated tokens at "
+        f"{format_num(new_bench.tps)} decode tok/s with a requested "
+        f"{BENCHMARK_CONTEXT}-token context"
     )
+    if new_bench.proc:
+        log.append(f"  - processor after the sample was {new_bench.proc}")
     log.append(f"  - verdict: {verdict}")
     log.append(
         f"  - try it: pick '{gname}' in the Open WebUI model dropdown "
@@ -545,8 +557,7 @@ def prepare_pick(
     )
     say("")
     say(
-        f"[OK] {gname} is ready. It is NOT your default - pick it in "
-        f"Open WebUI to A/B vs {baseline}."
+        f"[OK] Prepared {gname}. Select it in Open WebUI to try it."
     )
     say(
         "     Make it default when happy:  "
@@ -785,13 +796,20 @@ class BenchResult:
     error: str | None = None
 
 
+def _same_model_name(reported: object, requested: str) -> bool:
+    return (
+        isinstance(reported, str)
+        and reported.removesuffix(":latest") == requested.removesuffix(":latest")
+    )
+
+
 def measure_speed(
     model: str,
     *,
     benchmark_timeout_sec: float = BENCHMARK_TIMEOUT_SEC,
     probe_timeout_sec: float = 30,
 ) -> BenchResult:
-    """Real tok/s on this GPU via /api/generate, plus the CPU/GPU split."""
+    """Sample decode throughput and read the requested model's processor split."""
     body = json.dumps(
         {
             "model": model,
@@ -799,7 +817,10 @@ def measure_speed(
                 "Explain how a four-stroke engine works, in two short paragraphs."
             ),
             "stream": False,
-            "options": {"num_ctx": 8192},
+            "options": {
+                "num_ctx": BENCHMARK_CONTEXT,
+                "num_predict": BENCHMARK_OUTPUT_TOKENS,
+            },
         }
     ).encode("utf-8")
     request = Request(
@@ -809,19 +830,36 @@ def measure_speed(
     )
     try:
         with urlopen(request, timeout=benchmark_timeout_sec) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (OSError, ValueError) as exc:
-        return BenchResult(0, 0, "", str(exc))
-    eval_count = int(payload.get("eval_count") or 0)
-    eval_duration = int(payload.get("eval_duration") or 0)
-    tps = round(eval_count / (eval_duration / 1e9), 1) if eval_duration > 0 else 0.0
+            raw = response.read(MAX_BENCHMARK_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_BENCHMARK_RESPONSE_BYTES:
+            return BenchResult(0, 0, "", "Ollama benchmark response exceeded the limit")
+        payload = json.loads(raw)
+    except (OSError, ValueError, HTTPException, RecursionError) as exc:
+        return BenchResult(0, 0, "", f"Ollama benchmark failed ({type(exc).__name__})")
+    if (
+        not isinstance(payload, dict) or payload.get("done") is not True
+        or payload.get("error") is not None
+    ):
+        return BenchResult(0, 0, "", "Ollama did not return a completed sample")
+    if not _same_model_name(payload.get("model"), model):
+        return BenchResult(0, 0, "", "Ollama did not identify the benchmarked model")
+    eval_count = payload.get("eval_count")
+    eval_duration = payload.get("eval_duration")
+    if (
+        type(eval_count) is not int or not 0 < eval_count <= BENCHMARK_OUTPUT_TOKENS
+        or type(eval_duration) is not int or not 0 < eval_duration < 2**63
+    ):
+        return BenchResult(0, 0, "", "Ollama returned invalid generation counters")
+    tps = round(eval_count / (eval_duration / 1e9), 1)
     proc = ""
     listed = run_ollama(["ps"], timeout_sec=probe_timeout_sec)
-    base_name = re.sub(r":latest$", "", model)
-    for line in listed.text.splitlines():
-        if base_name in line:
+    rows = listed.stdout.splitlines() if listed.code == 0 else ()
+    for line in rows:
+        columns = line.split(maxsplit=1)
+        if len(columns) == 2 and _same_model_name(columns[0], model):
             match = re.search(
-                r"(\d+%\s*/\s*\d+%\s*CPU/GPU|100%\s*GPU|100%\s*CPU)", line
+                r"(\d+%\s*/\s*\d+%\s*CPU/GPU|100%\s*GPU|100%\s*CPU)",
+                columns[1],
             )
             if match:
                 proc = match.group(0)
@@ -838,7 +876,10 @@ def model_present(model: str, *, timeout_sec: float = 30) -> bool:
     if not model:
         return False
     listed = run_ollama(["list"], timeout_sec=timeout_sec)
-    return listed.code == 0 and model in listed.text
+    return listed.code == 0 and any(
+        _same_model_name(line.split()[0], model)
+        for line in listed.stdout.splitlines()[1:] if line.strip()
+    )
 
 
 def normalize_mode(mode: str) -> str:
