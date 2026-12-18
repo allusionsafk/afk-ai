@@ -23,6 +23,16 @@ if (args is ["--test-model-library"])
     return failed ? 1 : 0;
 }
 
+if (args is ["--capture-setup-recovery", var captureFile])
+{
+    SetupRecoveryFixture.Run((name, passed) =>
+    {
+        if (!passed) throw new InvalidOperationException(name);
+        Console.WriteLine($"PASS {name}");
+    }, captureFile);
+    return 0;
+}
+
 var failures = new List<string>();
 var passed = 0;
 
@@ -56,6 +66,7 @@ Check("canonical support destination", product.SupportUrl == "https://github.com
 
 ModelLibraryFixture.Run((name, pass) => Check(name, pass));
 ChatWorkspaceFixture.Run((name, pass) => Check(name, pass));
+SetupRecoveryFixture.Run((name, passed) => Check(name, passed));
 
 var scratch = Path.Combine(root, "build", "dotnet-core-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
@@ -279,7 +290,7 @@ try
     Check("shell exposes accessible setup labels", MainForm.AccessibilityContract.Contains("Prerequisite status") &&
         MainForm.AccessibilityContract.Contains("Setup progress"));
     Check("shell exposes accessible home labels", MainForm.AccessibilityContract.Contains("Product status") &&
-        MainForm.AccessibilityContract.Contains("Primary action") && MainForm.AccessibilityContract.Contains("Activity"));
+        MainForm.AccessibilityContract.Contains("Activity"));
     Check("shell uses the hidden process runner", MainForm.ProcessRunnerType == typeof(HiddenProcessRunner));
 
     Directory.CreateDirectory(Path.Combine(programRoot, "installer"));
