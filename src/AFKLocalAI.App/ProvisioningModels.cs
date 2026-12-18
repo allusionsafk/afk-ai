@@ -42,6 +42,12 @@ public sealed record RecoveryAction(
     bool Automatic,
     string Explanation)
 {
+    // Invoke-Recovery.ps1 preserves this outcome across the elevation boundary.
+    public static RecoveryAction? AfterCommand(int exitCode) => exitCode == 21
+        ? new("retry", "Check again", false, true,
+            "Windows may still be applying the change. Let it finish, then select Check again to see what this PC needs.")
+        : null;
+
     public static RecoveryAction ForCode(string code) => code switch
     {
         "PREFLIGHT-READY" => new("retry", "Continue", false, true, "Check again and continue."),
