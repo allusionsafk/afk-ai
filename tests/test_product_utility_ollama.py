@@ -53,6 +53,29 @@ def test_quick_report_uses_three_local_calls_and_exact_installed_bytes():
     assert report["recommendation"]["model"] == "qwen:9b"
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_configured_enrichment_makes_at_most_one_metadata_call(found):
+    calls = []
+
+    def fetch(path, body=None):
+        calls.append((path, body))
+        return {
+            "/api/version": {"version": "0.34.4"},
+            "/api/tags": {"models": [_tag("large:latest"), _tag(), _tag()]},
+            "/api/ps": {"models": []},
+            "/api/show": {"model_info": {"general.architecture": "qwen2"}},
+        }[path]
+
+    product_utility_ollama.collect_local_report(
+        "qwen:9b" if found else "missing:latest",
+        enrich_configured=True,
+        fetch=fetch,
+        hardware_probe=_pc,
+    )
+    metadata_calls = [body for path, body in calls if path == "/api/show"]
+    assert metadata_calls == ([{"model": "qwen:9b"}] if found else [])
+
+
 def test_empty_inventory_shows_existing_setup_tier_choice():
     response = {
         "/api/version": {"version": "0.34.4"},
@@ -200,6 +223,45 @@ def test_malformed_tags_are_skipped_and_enrichment_is_bounded():
         ]
         == "Unknown"
     )
+
+
+def test_enriched_fit_counts_hybrid_state_separately_from_context_cache():
+    tag = "qwen3.5:9b"
+    responses = {
+        "/api/version": {"version": "0.34.4"},
+        "/api/tags": {"models": [_tag(tag)]},
+        "/api/ps": {"models": []},
+        "/api/show": {
+            "model_info": {
+                "general.architecture": "qwen35",
+                "qwen35.block_count": 33,
+                "qwen35.nextn_predict_layers": 1,
+                "qwen35.full_attention_interval": 4,
+                "qwen35.context_length": 262_144,
+                "qwen35.attention.head_count_kv": 4,
+                "qwen35.attention.key_length": 256,
+                "qwen35.attention.value_length": 256,
+                "qwen35.ssm.conv_kernel": 4,
+                "qwen35.ssm.group_count": 16,
+                "qwen35.ssm.inner_size": 4096,
+                "qwen35.ssm.state_size": 128,
+            }
+        },
+    }
+    report = product_utility_ollama.collect_local_report(
+        tag,
+        context=65_536,
+        enrich_configured=True,
+        fetch=lambda path, _: responses[path],
+        hardware_probe=_pc,
+    )
+    model = report["models"][0]
+    assert model["kv_bytes"] == 2 * optimizer.GIB
+    assert model["recurrent_state_bytes"] == 52_690_944
+    assert model["vram_required_bytes"] == 8 * optimizer.GIB + 52_690_944
+    assert model["estimated_gpu_context"] > 65_536
+    assert model["loaded"] is False
+    assert model["measurement"] is None
 
 
 def test_http_reader_rejects_oversize_and_non_object_json(monkeypatch):

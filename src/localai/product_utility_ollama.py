@@ -99,11 +99,17 @@ def _enrich(
     models: list[ModelProfile],
     configured_model: str | None,
     fetch: Callable[[str, dict[str, object] | None], Mapping[str, object]],
+    *,
+    configured_only: bool,
 ) -> tuple[list[ModelProfile], int]:
     from dataclasses import replace
 
     ranked = sorted(
-        models,
+        (
+            model
+            for model in models
+            if not configured_only or model.identifier == configured_model
+        ),
         key=lambda model: (
             model.identifier == configured_model,
             model.parameter_count or 0,
@@ -119,6 +125,7 @@ def _enrich(
         if model.identifier not in chosen:
             enriched.append(model)
             continue
+        chosen.remove(model.identifier)
         try:
             shown = fetch("/api/show", {"model": model.identifier})
         except (RuntimeError, OSError, ValueError):
@@ -143,6 +150,7 @@ def collect_local_report(
     *,
     context: int = 8192,
     enrich: bool = False,
+    enrich_configured: bool = False,
     fetch: Callable[[str, dict[str, object] | None], Mapping[str, object]] = _json,
     hardware_probe: Callable[[], HardwareProfile] = profile_hardware,
 ) -> dict[str, object]:
@@ -191,8 +199,10 @@ def collect_local_report(
         loaded_state = "Unknown"
         errors.append("Ollama loaded-model state unavailable")
     enriched = 0
-    if enrich and models:
-        models, enriched = _enrich(models, configured_model, fetch)
+    if (enrich or enrich_configured) and models:
+        models, enriched = _enrich(
+            models, configured_model, fetch, configured_only=not enrich
+        )
     report = build_report(hardware, models, configured_model, loaded, context=context)
     try:
         tiers = load_tiers()

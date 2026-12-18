@@ -31,6 +31,7 @@ from localai.optimizer import (
     summarize,
 )
 from localai.paths import REPO_ROOT
+from localai.scout_evidence import gated_delta_state_bytes
 from localai.system_info import _memory_status
 
 BASE = "http://127.0.0.1:11434"
@@ -39,6 +40,7 @@ MAX_STREAM_EVENT_BYTES = 64 * 1024
 MAX_STREAM_BYTES = 4 * 1024 * 1024
 MAX_STREAM_EVENTS = 4096
 STANDARD_ATTENTION_ARCHITECTURES = frozenset({"llama", "qwen2", "qwen3", "phi3"})
+GATED_DELTA_ARCHITECTURES = frozenset({"qwen35", "qwen35moe", "qwen3next"})
 ARCHITECTURE_LIMITS = {
     "block_count": 1024,
     "attention.head_count_kv": 4096,
@@ -46,6 +48,11 @@ ARCHITECTURE_LIMITS = {
     "attention.value_length": 8192,
     "embedding_length": 1_048_576,
     "attention.head_count": 4096,
+    "ssm.conv_kernel": 4096,
+    "ssm.group_count": 4096,
+    "ssm.inner_size": 1_048_576,
+    "ssm.state_size": 8192,
+    "ssm.time_step_rank": 4096,
 }
 
 
@@ -162,6 +169,56 @@ def _parameter_count(raw: object) -> int | None:
     return _number(float(match.group(1)) * scale)
 
 
+def _hybrid_attention(
+    info: Mapping[str, object], arch: str, blocks: int, fields: dict[str, int]
+) -> tuple[int, int] | None:
+    # Ollama's normal generation path uses the text trunk without speculative layers.
+    raw_nextn = info.get(f"{arch}.nextn_predict_layers", 0)
+    nextn = 0 if type(raw_nextn) is int and raw_nextn == 0 else _number(raw_nextn)
+    if nextn is None or nextn >= blocks:
+        return None
+    layers = blocks - nextn
+
+    mask_key = f"{arch}.attention.recurrent_layers"
+    if mask_key in info:
+        mask = info[mask_key]
+        if (
+            not isinstance(mask, list)
+            or len(mask) != blocks
+            or any(type(entry) is not bool for entry in mask)
+            or any(mask[layers:])
+        ):
+            return None
+        attention_layers = mask[:layers].count(False)
+    else:
+        interval = _number(info.get(f"{arch}.full_attention_interval"))
+        if interval is None or interval > layers:
+            return None
+        attention_layers = layers // interval
+    if not attention_layers:
+        return None
+    recurrent_layers = layers - attention_layers
+    if not recurrent_layers:
+        return attention_layers, 0
+
+    kernel = fields.get("ssm.conv_kernel")
+    groups = fields.get("ssm.group_count")
+    inner = fields.get("ssm.inner_size")
+    state = fields.get("ssm.state_size")
+    if kernel is None or groups is None or inner is None or state is None:
+        return None
+    rank_key = "ssm.time_step_rank"
+    rank = fields.get(rank_key)
+    if inner % (state * groups) or (
+        f"{arch}.{rank_key}" in info and (rank is None or inner != rank * state)
+    ):
+        return None
+    state_bytes = gated_delta_state_bytes(
+        recurrent_layers, kernel=kernel, groups=groups, inner=inner, state=state
+    )
+    return (attention_layers, state_bytes) if state_bytes is not None else None
+
+
 def _architecture(
     info: Mapping[str, object],
 ) -> tuple[int | None, int | None, dict[str, int]]:
@@ -171,45 +228,56 @@ def _architecture(
     ctx = _number(info.get(f"{arch}.context_length"))
     if ctx is not None and ctx > 16_777_216:
         ctx = None
-    keys = (
-        "block_count",
-        "attention.head_count_kv",
-        "attention.key_length",
-        "attention.value_length",
-        "embedding_length",
-        "attention.head_count",
-    )
     fields = {
         key: value
-        for key in keys
-        if (value := _number(info.get(f"{arch}.{key}"))) is not None
-        and value <= ARCHITECTURE_LIMITS[key]
+        for key, limit in ARCHITECTURE_LIMITS.items()
+        if (value := _number(info.get(f"{arch}.{key}"))) is not None and value <= limit
     }
     layers = fields.get("block_count")
     heads = fields.get("attention.head_count_kv")
+    full_heads = fields.get("attention.head_count")
     key_dim = fields.get("attention.key_length")
     value_dim = fields.get("attention.value_length")
     if (
-        not key_dim
+        arch in STANDARD_ATTENTION_ARCHITECTURES
+        and not key_dim
         and fields.get("embedding_length")
-        and fields.get("attention.head_count")
+        and full_heads
     ):
         embedding = fields["embedding_length"]
-        full_heads = fields["attention.head_count"]
         if embedding % full_heads == 0:
             key_dim = embedding // full_heads
     if not value_dim:
         value_dim = key_dim
-    kv = (
-        2 * layers * heads * (key_dim + value_dim)
-        if arch in STANDARD_ATTENTION_ARCHITECTURES
-        and layers is not None
-        and heads is not None
-        and key_dim is not None
-        and value_dim is not None
-        else None
-    )
-    return ctx, kv, fields
+    if layers is None or key_dim is None or value_dim is None:
+        return ctx, None, fields
+    if arch in GATED_DELTA_ARCHITECTURES:
+        kv_head_key = "attention.head_count_kv"
+        raw_heads = info.get(f"{arch}.{kv_head_key}")
+        # Published Ollama GGUFs can have zero heads on recurrent layers.
+        # The runtime compatibility loader collapses these arrays to the maximum.
+        if isinstance(raw_heads, list) and len(raw_heads) == layers and all(
+            type(count) is int and 0 <= count <= ARCHITECTURE_LIMITS[kv_head_key]
+            for count in raw_heads
+        ):
+            heads = max(raw_heads) or None
+        if heads is None or (full_heads is not None and full_heads % heads):
+            return ctx, None, fields
+        if any(
+            f"{arch}.{key}" in info and key not in fields
+            for key in ("attention.head_count", "attention.value_length")
+        ):
+            return ctx, None, fields
+        layout = _hybrid_attention(info, arch, layers, fields)
+        if layout is None:
+            return ctx, None, fields
+        layers, state_bytes = layout
+        fields[kv_head_key] = heads
+        fields["full_attention_layers"] = layers
+        fields["recurrent_state_bytes"] = state_bytes
+    elif heads is None or arch not in STANDARD_ATTENTION_ARCHITECTURES:
+        return ctx, None, fields
+    return ctx, 2 * layers * heads * (key_dim + value_dim), fields
 
 
 def profile_ollama(model_tag: str) -> tuple[ModelProfile, RuntimeProfile]:
@@ -303,6 +371,7 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
     )
     start = time.perf_counter()
     first: float | None = None
+    visible: float | None = None
     final: dict[str, Any] | None = None
     try:
         with urlopen(request, timeout=timeout_sec) as response:
@@ -324,8 +393,11 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
                     raise ValueError("invalid stream event")
                 if event.get("error"):
                     raise RuntimeError(str(event["error"]))
-                if first is None and (event.get("response") or event.get("thinking")):
+                content = event.get("response")
+                if first is None and (content or event.get("thinking")):
                     first = elapsed
+                if visible is None and isinstance(content, str) and content.strip():
+                    visible = elapsed
                 if event.get("done") is True:
                     final = event
                     break
@@ -351,6 +423,14 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
     if final is None:
         return Run(False, elapsed, first, None, None, None, None, "missing final event")
     prompt_tokens = _number(final.get("prompt_eval_count"))
+    raw_cached = final.get("prompt_eval_cached_count")
+    cached = (
+        raw_cached
+        if type(raw_cached) is int
+        and prompt_tokens is not None
+        and 0 <= raw_cached <= prompt_tokens
+        else None
+    )
     decode_tokens = _number(final.get("eval_count"))
     prompt_ns = _number(final.get("prompt_eval_duration"))
     decode_ns = _number(final.get("eval_duration"))
@@ -365,12 +445,23 @@ def _one_run(model: str, context: int, *, timeout_sec: float) -> Run:
             None,
             "missing token timing",
         )
-    prompt_rate = (
-        prompt_tokens * 1e9 / prompt_ns if prompt_tokens and prompt_ns else None
+    evaluated = (
+        prompt_tokens - cached
+        if prompt_tokens is not None and cached is not None
+        else None
     )
+    prompt_rate = evaluated * 1e9 / prompt_ns if evaluated and prompt_ns else None
     decode_rate = decode_tokens * 1e9 / decode_ns
     return Run(
-        True, elapsed, first, prompt_tokens, prompt_rate, decode_tokens, decode_rate
+        True,
+        elapsed,
+        first,
+        prompt_tokens,
+        prompt_rate,
+        decode_tokens,
+        decode_rate,
+        prompt_cached_tokens=cached,
+        first_visible_seconds=visible,
     )
 
 
@@ -445,10 +536,14 @@ def benchmark_ollama(
                 effective_context=effective,
                 error="effective context did not match requested context",
             )
+        raw_vram = row.get("size_vram")
+        resident_vram = (
+            0 if type(raw_vram) is int and raw_vram == 0 else _number(raw_vram)
+        )
         return replace(
             measured,
             effective_context=effective,
-            resident_vram_bytes=_number(row.get("size_vram")),
+            resident_vram_bytes=resident_vram,
             resident_total_bytes=_number(row.get("size")),
         )
     except RuntimeError as error:

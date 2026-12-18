@@ -445,10 +445,17 @@ def prepare_pick(
             f"    note: requested context is above native {arch.native_context}; "
             "allocation is unverified."
         )
-    resident = weights + kv
+    state_gb = arch.recurrent_state_bytes * slots / GIB if arch else 0.0
+    if state_gb:
+        say(
+            f"    estimated recurrent state: {format_num(state_gb)}GB "
+            f"({slots} parallel)"
+        )
+    resident = weights + kv + state_gb
+    components = "weights + KV + recurrent state" if state_gb else "weights + KV"
     if resident > budget.ram_gb - RAM_HEADROOM_GB:
         say(
-            f"[!] ~{format_num(resident)}GB resident (weights + KV) exceeds "
+            f"[!] ~{format_num(resident)}GB resident ({components}) exceeds "
             "usable memory. Skipping pull."
         )
         log.append(f"- SKIPPED pull (resident memory): {pick.id}")

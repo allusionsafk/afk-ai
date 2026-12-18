@@ -139,11 +139,12 @@ quantization, context length, KV cache, runtime overhead, RAM, VRAM, and offload
 all matter.
 
 The source Prepare path checks the selected GGUF file or complete shard set
-using repository byte metadata before downloading. For supported conventional
-attention architectures, it derives a conservative f16 KV estimate at the
-requested context and parallel count. Missing or ambiguous metadata retains
-parameter estimates. These checks can reject a download that exceeds the
-memory or disk budget; they do not measure runtime allocation or certify speed.
+using repository byte metadata before downloading. For supported architectures,
+it estimates the F16 key/value (KV) cache for the full-attention layers at the
+requested context and parallel count. For supported Qwen gated-delta models,
+it also includes fixed F32 recurrent state per parallel slot. Missing or
+ambiguous topology metadata falls back to a parameter-based estimate. These
+checks can reject a download that exceeds the estimated memory or disk budget.
 Scout first ranks discoveries cheaply, then checks at most three remote
 finalists per category and reranks that bounded shortlist using the same
 artifact and architecture evidence. Each repository is checked once per run;
@@ -163,6 +164,23 @@ it does not authenticate upstream metadata or verify the current machine. Old
 or malformed snapshots require a Scout refresh. Prepare checks fresh metadata
 again. Metadata reads have a 15-second socket timeout and 4 MiB response limit;
 the request-count limit does not establish a total Scout refresh deadline.
+
+In **Models & fit**, the GPU context ceiling is a memory estimate. The desktop
+reads installed model metadata for the configured model when it is available.
+The fit estimate uses model size, F16 KV cache, and F32 recurrent state for
+supported Qwen hybrids. The details show the evidence used for each model.
+
+In **Optimization**, **Requested** is the context sent to Ollama. **Loaded** is
+the context reported by Ollama for the running model. The details show the total
+and VRAM residency Ollama reported after the benchmark, when available. The
+benchmark uses a fixed short prompt. Ollama's prompt token count can include
+cached tokens. When Ollama reports its cached count, the details show how many
+tokens it newly evaluated. The prompt rate uses those newly evaluated tokens.
+First reply measures the time until visible response text. The first stream
+token can arrive earlier if the model returns thinking text. Latency and decode
+rate describe the observed short workload. A loaded context indicates capacity.
+Long-prompt performance remains unmeasured. Cached results carry the date of
+the original measurement.
 
 ## Development
 
