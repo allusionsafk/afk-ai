@@ -5,7 +5,7 @@
   Takes a Windows 11 PC to a working local AI matched to its hardware, qualified
   by the product's own readiness check. Chat is published on 127.0.0.1 only. The
   model runtime must listen on all interfaces for the chat container to reach it,
-  so setup does not finish until a firewall rule blocking AFK AI's ports on
+  so setup must not configure it until a firewall rule blocking AFK AI's ports on
   physical networks has been applied AND read back (Invoke-PhaseSecure).
 
   Runs on the Windows PowerShell 5.1 that ships with Windows 11: the native app
@@ -401,7 +401,13 @@ function Invoke-PhaseOllamaDocker {
   [void](Install-WithWinget -Id 'Ollama.Ollama')
   # Load-bearing: Windows Ollama defaults to 127.0.0.1; Docker reaches it via
   # host.docker.internal, so we must bind 0.0.0.0 and set q8_0 KV (finding 1).
-  Set-OllamaHostEnv
+  # Hardware may have changed during provisioning. Read back immediately before binding.
+  if (-not $WhatIfPreference) {
+    $adapters = @(Get-AfkPhysicalAdapterAliases)
+    $issues = @(Get-AfkFirewallRuleProblems -Rule (Get-AfkFirewallRuleEvidence) -PhysicalAdapters $adapters)
+    if ($issues.Count) { throw 'Network protection changed. Run Repair before enabling the model service.' }
+    Set-OllamaHostEnv
+  }
   if (@($State.intent) -contains 'web') {
     # WebBrain talks to Ollama directly (OpenAI-style /v1) - no Node, no proxy.
     # Ollama rejects extension origins unless allowlisted (docs/webbrain.md).
@@ -490,13 +496,17 @@ function Invoke-PhaseSecure {
     $adapters = @()
     try { $adapters = @(Get-AfkPhysicalAdapterAliases) } catch { $adapters = @() }
     $problems = @(Get-AfkFirewallRuleProblems -Rule (Get-AfkFirewallRuleEvidence) -PhysicalAdapters $adapters)
-    if ($problems.Count) {
+    # Exit 1 reports warnings. Require valid independent evidence even then.
+    if ($fw.Code -notin @(0, 1) -or $problems.Count) {
       throw ("AFK AI could not confirm the Windows Firewall rule that keeps its model runtime (port 11434) " +
         "and chat ports off your local network: $($problems -join '; '). Until it is in place, other devices " +
         "on your network may be able to reach the model runtime. Choose Repair and approve the Windows " +
         "administrator prompt. (firewall tool exit $($fw.Code))")
     }
     Write-Host '   Firewall: AFK AI ports are blocked on physical networks (rule verified).' -ForegroundColor DarkGray
+  }
+  elseif (-not $WhatIfPreference) {
+    throw 'Network protection was declined. Setup stopped before runtime configuration.'
   }
   # WinNAT's dynamic port pool sometimes reserves 3000 after a reboot, which
   # blocks Docker's 127.0.0.1:3000 publish. Detect it and explain the fix (it
@@ -561,13 +571,14 @@ $Phases = @(
   @{ Name = 'environment-ready'; Run = { Invoke-PhaseEnvironmentReady } }
   @{ Name = 'vet';      Run = { Invoke-PhaseVet } }
   @{ Name = 'intent';   Run = { Invoke-PhaseIntent } }
+  # Always repeat on resume, including journals created by older installers.
+  @{ Name = 'secure';   Run = { Invoke-PhaseSecure } }
   @{ Name = 'runtime';  Run = { Invoke-PhaseRuntime } }
   @{ Name = 'scout';    Run = { Invoke-PhaseScout } }
   @{ Name = 'ollama-docker'; Run = { Invoke-PhaseOllamaDocker } }
   @{ Name = 'pulls';    Run = { Invoke-PhasePulls } }
   @{ Name = 'compose';  Run = { Invoke-PhaseCompose } }
   @{ Name = 'seed';     Run = { Invoke-PhaseSeed } }
-  @{ Name = 'secure';   Run = { Invoke-PhaseSecure } }
   @{ Name = 'self-test'; Run = { Invoke-PhaseSelfTest } }
 )
 
