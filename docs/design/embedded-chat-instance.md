@@ -1,6 +1,6 @@
 # Embedded chat service identity
 
-Embedded chat is an explicit opt-in. The default Windows browser opens the existing qualified address. Once Windows accepts that address, the external browser controls navigation, cookies, and subsequent requests. The launch-time check cannot bind a tab to a particular Docker process.
+Embedded chat requires choosing Chat in this window for this session. Choosing Open in browser opens the existing qualified address. Once Windows accepts that address, the external browser controls navigation, cookies, and subsequent requests. The launch-time check cannot bind a tab to a particular Docker process.
 
 ## What the embedded route checks
 

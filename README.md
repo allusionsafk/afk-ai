@@ -65,7 +65,7 @@ program directory. The supported user path does not require a repository clone,
 developer tools, manual PowerShell, or PATH editing. The source candidate carries
 its own pinned, verified CPython runtime and never installs Python or packages
 into Python already on the PC. Home reports what AFK AI can prove right now, and
-Open Chat checks that chat really answers before opening it.
+Open Chat offers a choice of this window or your browser. The in-window choice lasts for this session. A model generation check can pass without a visible reply. Send a message to verify the conversation.
 
 ## Local services
 

@@ -20,6 +20,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" GeneratePathProperty="true" PrivateAssets="buildTransitive" />
     <EmbeddedResource Include="Assets\afk-ai.ico" />
+    <EmbeddedResource Include="Assets\local-compute.png;Assets\local-chat.png" />
     <Content Include="..\..\installer\version.json" Link="version.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\installer\*.ps1" Link="installer\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\ai-common.ps1" Link="ai-common.ps1" CopyToOutputDirectory="PreserveNewest" />

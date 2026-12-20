@@ -77,7 +77,7 @@ public sealed class ModelsFitPage : UserControl
     private readonly SurfacePanel _detailSurface = new();
     private readonly TextBox _search = new()
     {
-        AccessibleName = "Find installed models", PlaceholderText = "Name, purpose or quantization",
+        AccessibleName = "Find installed models", PlaceholderText = "Search by name or purpose",
         MaxLength = 120, Font = Theme.Font(10), BackColor = Theme.Surface, ForeColor = Theme.PrimaryText
     };
     private readonly ComboBox _filter = new()
@@ -103,7 +103,7 @@ public sealed class ModelsFitPage : UserControl
     };
     private readonly Button _use = Theme.Button("Use selected model", primary: true);
     private readonly Button _setup = Theme.Button("Set up and install a model");
-    private readonly Button _optimize = Theme.Button("Optimization");
+    private readonly Button _optimize = Theme.Button("Performance");
     private readonly Button _refresh = Theme.Button("Check again");
     private readonly Button _cancel = Theme.Button("Cancel");
     private UtilityReport? _report;
@@ -118,7 +118,8 @@ public sealed class ModelsFitPage : UserControl
         AutoScroll = true;
         BackColor = Theme.Background;
         var stack = UtilityViewParts.Stack();
-        UtilityViewParts.Add(stack, UtilityViewParts.Heading("Models & fit"));
+        UtilityViewParts.Add(stack, UtilityViewParts.Heading("Models"));
+        UtilityViewParts.Add(stack, UtilityViewParts.Body("Choose the model that answers your chats. A fit estimate is a guide until you try it."));
         var machine = new SurfacePanel { Height = LogicalToDeviceUnits(99), Padding = new Padding(18, 9, 18, 9) };
         var machineGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, BackColor = Theme.Surface };
         machineGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));
@@ -448,7 +449,8 @@ public sealed class OptimizationPage : UserControl
         AutoScroll = true;
         BackColor = Theme.Background;
         var stack = UtilityViewParts.Stack();
-        UtilityViewParts.Add(stack, UtilityViewParts.Heading("Optimization"));
+        UtilityViewParts.Add(stack, UtilityViewParts.Heading("Performance"));
+        UtilityViewParts.Add(stack, UtilityViewParts.Body("Context is how much text the model can use at once. More context needs more memory."));
         UtilityViewParts.Add(stack, UtilityViewParts.Body("Measure a model here, then choose a context. Nothing changes until you apply it."));
         UtilityViewParts.Add(stack, UtilityViewParts.Section("Selected model"));
         _model.Font = Theme.Mono(10);
@@ -584,7 +586,7 @@ public sealed class OptimizationPage : UserControl
         _setting.Text = optimization.Selection.SelectedContext is { } selected
             ? UtilityViewParts.Context(selected) : "No context applied";
         _settingSource.Text = optimization.Selection.SelectedContext is null
-            ? "Nothing has been changed through Optimization."
+            ? "No performance settings have been changed."
             : optimization.Selection.OverrideContext is not null
                 ? "Your override · separate from AFK's recommendation"
                 : "AFK recommendation applied";
