@@ -18,7 +18,7 @@ $script:InstallerStateVersion = 2
 # Phases that prove something about the LIVE machine. Persisted state is a resume
 # hint and an audit record - never proof that the environment is still ready - so
 # these are re-run on every attempt and are never recorded as done.
-$script:InstallerAlwaysRunPhases = @('environment-preflight', 'environment-ready')
+$script:InstallerAlwaysRunPhases = @('environment-preflight', 'environment-ready', 'secure')
 
 function Get-InstallerStatePath {
   param([string]$Root = $PSScriptRoot)
