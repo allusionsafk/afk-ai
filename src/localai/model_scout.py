@@ -23,6 +23,7 @@ from localai.scout_evidence import (
     GIB,
     MAX_CONTEXT,
     MAX_PARALLEL,
+    MIN_BYTES_PER_WEIGHT,
     QuantArtefact,
     architecture_kv_gb,
     estimated_weight_gb,
@@ -414,6 +415,13 @@ def prepare_pick(
         say(
             f"    selected artefact: {format_num(weights)}GB (repository byte metadata)"
         )
+        if pick.total and artefact.size_bytes < pick.total * 1e9 * MIN_BYTES_PER_WEIGHT:
+            say(
+                f"[!] That is too small to be a {format_num(pick.total)}B model. "
+                "Skipping pull."
+            )
+            log.append(f"- SKIPPED pull (size contradicts model name): {pick.id}")
+            return 0
     else:
         weights = estimated_weight_gb(pick.total, quant)
         if weights is None:

@@ -35,6 +35,15 @@ def _count(value: object, maximum: int) -> TypeGuard[int]:
     return type(value) is int and 0 < value <= maximum
 
 
+_COMPANION_PREFIXES = ("mmproj", "mtp-", "dflash", "draft", "eagle", "imatrix")
+_COMPANION_FOLDERS = frozenset(
+    {"mtp", "mtp-patch", "dflash", "draft", "drafts", "eagle", "engram", "ngram"}
+)
+# Even one-bit files hold about 0.15 bytes per weight. Less than this cannot be
+# the whole model, whatever its name says.
+MIN_BYTES_PER_WEIGHT = 0.1
+
+
 @dataclass(frozen=True)
 class QuantArtefact:
     quant: str
@@ -79,6 +88,18 @@ class ArchitectureInfo:
             raise ValueError("invalid recurrent state size")
 
 
+def _is_companion(path: str) -> bool:
+    """True for files that accompany a model: vision, draft and lookup parts.
+
+    Their names carry quant tags too. Unsloth's Qwen4-35B-A3B repository has a
+    240 MB draft model tagged Q4_K_M, which was priced as the 35 GB model.
+    """
+    *folders, name = path.lower().split("/")
+    return name.startswith(_COMPANION_PREFIXES) or any(
+        folder in _COMPANION_FOLDERS for folder in folders
+    )
+
+
 def select_artefact(
     tree: list[object], preferences: tuple[str, ...]
 ) -> QuantArtefact | None:
@@ -109,9 +130,9 @@ def select_artefact(
         ):
             malformed = True
             continue
-        name = path.rsplit("/", 1)[-1]
-        if name.lower().startswith("mmproj"):
+        if _is_companion(path):
             continue
+        name = path.rsplit("/", 1)[-1]
         match = _QUANT.search(name)
         if match:
             quant = match.group(1).upper()
