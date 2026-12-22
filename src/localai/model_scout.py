@@ -163,6 +163,11 @@ DEFAULT_SAMPLING = "PARAMETER temperature 0.6\nPARAMETER top_p 0.9"
 # VRAM fit constants (constraint #1: weights + KV(ctx x parallel) < VRAM).
 WEIGHTS_GB_PER_B = 0.6  # ~q4 bytes-per-param heuristic, matched to fit_candidate.
 VRAM_OVERHEAD_GB = 1.5  # CUDA context + activations headroom.
+# Prompt batch for MoE models that do not fit in VRAM. Measured 2026-12-22 on a
+# 12 GB NVIDIA GPU with Qwen3.6 35B-A3B Q4 and a 5,570-token prompt:
+# 860 tokens/s at Ollama's default of 512, 1,910 at 2048, answers equally fast,
+# 0.3 GB more memory. Models that fit in VRAM keep the default.
+OFFLOADED_MOE_BATCH = 2048
 RAM_HEADROOM_GB = 5  # OS + Docker/WSL working set kept off the model budget.
 # GB of KV cache per 1k tokens (f16), bucketed by TOTAL params - KV grows with
 # layer count, which tracks total size (MoE included: bucket by total, not
@@ -491,8 +496,16 @@ def prepare_pick(
     gname = grounded_model_name(pick, num_ctx)
     say(f"    building {gname} (FROM hf.co/{repo}:{quant}, num_ctx={num_ctx})")
     modelfile_path = repo_path(f"scout-{grounded_slug(pick)}.Modelfile")
+    spills = resident > budget.vram_gb - VRAM_OVERHEAD_GB
     modelfile_path.write_text(
-        grounded_modelfile(repo, quant, pick, now=now, num_ctx=num_ctx),
+        grounded_modelfile(
+            repo,
+            quant,
+            pick,
+            now=now,
+            num_ctx=num_ctx,
+            num_batch=OFFLOADED_MOE_BATCH if pick.is_moe and spills else None,
+        ),
         encoding="ascii",
     )
     created = run_ollama(
@@ -658,8 +671,10 @@ def grounded_modelfile(
     *,
     now: datetime,
     num_ctx: int = DEFAULT_GROUNDED_CTX,
+    num_batch: int | None = None,
 ) -> str:
     """Modelfile for a grounded wrapper around a freshly pulled HF GGUF."""
+    batch = f"PARAMETER num_batch {num_batch}\n" if num_batch else ""
     template = QWEN_TEMPLATE if candidate.family == "qwen" else ""
     sampling = SAMPLING.get(candidate.family, DEFAULT_SAMPLING)
     return (
@@ -668,6 +683,7 @@ def grounded_modelfile(
         "Grounded wrapper.\n"
         f"{template}\n"
         f"PARAMETER num_ctx {num_ctx}\n"
+        f"{batch}"
         f"{sampling}\n\n"
         f'SYSTEM """{GROUND_SYSTEM}"""\n'
     )
