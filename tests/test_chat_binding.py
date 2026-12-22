@@ -53,7 +53,8 @@ def observed(
 class ChatBindingTests(TestCase):
     def setUp(self):
         scratch = self.enterContext(TemporaryDirectory())
-        self.compose = Path(scratch) / "docker-compose.yml"
+        # Resolved, as owned_compose_file() returns it: TEMP can be a short 8.3 path.
+        self.compose = Path(scratch).resolve() / "docker-compose.yml"
         self.compose.touch()
 
     def test_invalid_identity_is_never_qualified(self):
