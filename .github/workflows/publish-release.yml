@@ -59,7 +59,7 @@ jobs:
           $installer = Join-Path ./certified $version.installer_name
           $sidecar = "$installer.sha256.txt"
           $payloadManifest = "$installer.payload-manifest.json"
-          foreach ($path in @($installer, $sidecar, $payloadManifest, './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json')) {
+          foreach ($path in @($installer, $sidecar, $payloadManifest, './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json', './certified/public-upgrade-report.json')) {
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Certified artifact is incomplete: $path" }
           }
           $sidecarLine = (Get-Content -LiteralPath $sidecar -Raw).Trim()
@@ -69,11 +69,13 @@ jobs:
           if ($actualHash -ne $expectedHash) { throw "Certified installer SHA-256 mismatch: $actualHash" }
           $lifecycle = Get-Content ./certified/lifecycle-report.json -Raw | ConvertFrom-Json
           $upgrade = Get-Content ./certified/lifecycle-upgrade-report.json -Raw | ConvertFrom-Json
+          $publicUpgrade = Get-Content ./certified/public-upgrade-report.json -Raw | ConvertFrom-Json
           $manifest = Get-Content -LiteralPath $payloadManifest -Raw | ConvertFrom-Json
           if (-not $lifecycle.certified -or $lifecycle.certified_sha256 -ne $expectedHash -or $lifecycle.artifact_name -ne $version.installer_name) {
             throw 'Exact-installer lifecycle evidence does not certify these bytes.'
           }
           if (-not $upgrade.certified -or $upgrade.candidate_version -ne $version.display_version) { throw 'Upgrade lifecycle evidence is not certified for this version.' }
+          if (-not $publicUpgrade.certified -or $publicUpgrade.test_kind -ne 'published-release-upgrade' -or $publicUpgrade.candidate_sha256 -ne $expectedHash) { throw 'Published-release upgrade evidence does not certify these bytes.' }
           if ($manifest.source_commit -ne $env:SOURCE_SHA.ToLowerInvariant()) { throw 'Payload source commit does not match the certified workflow revision.' }
           "tag=v$($version.display_version)" >> $env:GITHUB_OUTPUT
           "title=AFK LocalAI $($version.display_version)" >> $env:GITHUB_OUTPUT
@@ -103,7 +105,7 @@ jobs:
           RELEASE_TAG: ${{ steps.verify.outputs.tag }}
           RELEASE_TITLE: ${{ steps.verify.outputs.title }}
         run: |
-          $assets = @('${{ steps.verify.outputs.installer }}', '${{ steps.verify.outputs.sidecar }}', '${{ steps.verify.outputs.payload_manifest }}', './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json')
+          $assets = @('${{ steps.verify.outputs.installer }}', '${{ steps.verify.outputs.sidecar }}', '${{ steps.verify.outputs.payload_manifest }}', './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json', './certified/public-upgrade-report.json')
           gh release create $env:RELEASE_TAG @assets --target $env:SOURCE_SHA --title $env:RELEASE_TITLE --notes-file "./docs/releases/$($env:RELEASE_TAG.Substring(1)).md" --prerelease --latest=false
 
       - name: Publish stable release without rebuilding
@@ -115,5 +117,5 @@ jobs:
           RELEASE_TAG: ${{ steps.verify.outputs.tag }}
           RELEASE_TITLE: ${{ steps.verify.outputs.title }}
         run: |
-          $assets = @('${{ steps.verify.outputs.installer }}', '${{ steps.verify.outputs.sidecar }}', '${{ steps.verify.outputs.payload_manifest }}', './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json')
+          $assets = @('${{ steps.verify.outputs.installer }}', '${{ steps.verify.outputs.sidecar }}', '${{ steps.verify.outputs.payload_manifest }}', './certified/lifecycle-report.json', './certified/lifecycle-upgrade-report.json', './certified/public-upgrade-report.json')
           gh release create $env:RELEASE_TAG @assets --target $env:SOURCE_SHA --title $env:RELEASE_TITLE --notes-file "./docs/releases/$($env:RELEASE_TAG.Substring(1)).md" --latest

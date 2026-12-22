@@ -11,9 +11,9 @@
     <RootNamespace>AFKLocalAI.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\afk-ai.ico</ApplicationIcon>
-    <Version>0.2.0-rc1</Version>
-    <FileVersion>0.2.0.0</FileVersion>
-    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <Version>0.2.0-rc2</Version>
+    <FileVersion>0.2.0.2</FileVersion>
+    <AssemblyVersion>0.2.0.2</AssemblyVersion>
     <Product>AFK LocalAI</Product>
     <Company>AFK</Company>
   </PropertyGroup>
