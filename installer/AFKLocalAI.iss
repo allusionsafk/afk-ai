@@ -5,10 +5,10 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0-rc1"
+  #define AppVersion "0.2.0-rc2"
 #endif
 #ifndef FileVersion
-  #define FileVersion "0.2.0.0"
+  #define FileVersion "0.2.0.2"
 #endif
 #ifndef Channel
   #define Channel "prerelease"

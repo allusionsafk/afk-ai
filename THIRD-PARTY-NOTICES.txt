@@ -12,3 +12,11 @@ Bundled Python runtime
 The Python licence file is supplied with the pinned runtime archive and is
 preserved in the installed runtime directory. AFK AI does not add Python
 packages to that runtime.
+
+Embedded browser SDK
+  Component: Microsoft Edge WebView2 SDK, version 1.0.4314.35
+  Publisher: Microsoft Corporation
+  SDK terms and notices: WebView2-LICENSE.txt and WebView2-NOTICE.txt
+
+AFK AI uses the machine's Evergreen WebView2 Runtime when embedded chat is
+enabled. The AFK AI installer does not bundle the browser runtime.

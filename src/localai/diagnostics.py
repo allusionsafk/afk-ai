@@ -376,7 +376,12 @@ def classify(
         "BACKEND_CANNOT_REACH_OLLAMA",
     ):
         return "backend_failure"
-    if reason in ("MODEL_NOT_CONFIGURED", "MODEL_MISSING", "INFERENCE_FAILED"):
+    if reason in (
+        "MODEL_NOT_CONFIGURED",
+        "MODEL_MISSING",
+        "INFERENCE_FAILED",
+        "INFERENCE_MEMORY_PRESSURE",
+    ):
         return "model_failure"
     if reason in ("LIVE", "READY"):
         chat = status.get("chat") or {}

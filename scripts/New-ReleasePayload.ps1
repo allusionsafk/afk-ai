@@ -95,6 +95,9 @@ foreach ($file in $validated) {
 Copy-Item -LiteralPath $runtime -Destination (Join-Path $staging 'runtime') -Recurse
 Copy-Item -LiteralPath $shellExe -Destination (Join-Path $staging 'AFKLocalAI.exe')
 Copy-Item -LiteralPath $shellMetadata -Destination (Join-Path $staging 'version.json')
+foreach ($notice in 'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt') {
+  Copy-Item -LiteralPath (Join-Path $shell $notice) -Destination (Join-Path $staging $notice) -ErrorAction Stop
+}
 
 $normalizedTimestamp = [DateTime]::SpecifyKind([DateTime]'2000-01-01T00:00:00', [DateTimeKind]::Utc)
 $payloadFiles = @(Get-ChildItem -LiteralPath $staging -Recurse -File | ForEach-Object {

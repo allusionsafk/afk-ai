@@ -2,12 +2,7 @@
 
 ## Foundation
 
-AFK LocalAI is a warm workbench: an approachable, local, inspectable place to
-work with a model on this PC. Paper-toned grounds, near-black ink and one ink
-primary action; warmth comes from material and proportion, not from an accent
-colour. It belongs to the Allusions family, whose frame is achromatic, and it
-does not share DemiMedia's dark cinema or ValClips' kinetic look. Design serves
-setup clarity; decoration never outranks status or action.
+The Windows workspace keeps setup, chat, model choices and help in a single window. Ivory paper, sage navigation and a deep green primary action distinguish the active task. Local illustrations connect a computer and a growing plant. The motif makes no environmental performance claim. Hide artwork first in compact layouts and use system colours in high contrast.
 
 ## Color
 
@@ -16,16 +11,16 @@ existing tokens until it is converged separately.
 
 | Role | Value | Use |
 |---|---:|---|
-| Background | `#F8F7F3` | Main window (paper) |
-| Rail | `#EEECE6` | Navigation rail, with a `#D9D7CF` edge |
+| Background | `#FAFAF6` | Main window (paper) |
+| Rail | `#EBF0E8` | Navigation rail, with a `#D7E0D4` edge |
 | Surface | `#FFFFFF` | Grouped content, with a `#DEDDD7` border |
 | Elevated | `#F0EFE9` | Hover |
 | Sunken | `#F5F3ED` | Logs and details |
 | Border | `#C9C9C2` | Secondary button boundaries |
-| Primary text | `#252622` | Headings and body |
+| Primary text | `#2E3E37` | Headings and body |
 | Secondary text | `#4E514B` | Supporting copy |
 | Muted text | `#656862` | Metadata only |
-| Action | `#292D2B` | Primary action (white text), hover `#464947` |
+| Action | `#396650` | Primary action (white text), hover `#2E5643` |
 | Link | `#34465B` | Details and support links |
 | Success | `#2F6844` on `#E5EFE5` | Ready/passing state |
 | Warning | `#886028` on `#F6ECD9` | Recoverable attention state |

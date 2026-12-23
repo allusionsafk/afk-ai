@@ -35,7 +35,8 @@ public sealed record CommandLineOptions(
     bool About = false,
     bool Stop = false,
     bool Silent = false,
-    string? DataRoot = null)
+    string? DataRoot = null,
+    bool EmbeddedChat = false)
 {
     public static CommandLineOptions Parse(string[] arguments)
     {
@@ -51,6 +52,7 @@ public sealed record CommandLineOptions(
                 "--about" => result with { About = true },
                 "--stop" => result with { Stop = true },
                 "--silent" => result with { Silent = true },
+                "--embedded-chat" => result with { EmbeddedChat = true },
                 "--data-root" when index + 1 < arguments.Length =>
                     result with { DataRoot = Path.GetFullPath(arguments[++index]) },
                 _ => throw new ArgumentException($"Unknown or incomplete AFK LocalAI option '{argument}'.")
@@ -180,7 +182,7 @@ internal static class Program
             if (!created) return 0;
             ApplicationConfiguration.Initialize();
             using var icon = AppIcon.Create();
-            Application.Run(new MainForm(paths, product, options.About, icon));
+            Application.Run(new MainForm(paths, product, options.About, icon, options.EmbeddedChat));
             return 0;
         }
         catch (Exception exception)

@@ -94,6 +94,76 @@ def test_architecture_refuses_unbounded_or_unsupported_kv_dimensions():
     assert optimizer_ollama._architecture(hybrid)[1] is None
 
 
+@pytest.mark.parametrize(
+    ("arch", "overrides", "per_token", "state_bytes"),
+    [
+        ("qwen35", {}, 32_768, 52_690_944),
+        (
+            "qwen35",
+            {
+                "block_count": 32,
+                "nextn_predict_layers": 0,
+                "attention.head_count_kv": [0, 0, 0, 4] * 8,
+            },
+            32_768,
+            52_690_944,
+        ),
+        (
+            "qwen3next",
+            {"block_count": 48, "nextn_predict_layers": 0},
+            49_152,
+            79_036_416,
+        ),
+        (
+            "qwen35moe",
+            {
+                "block_count": 6,
+                "attention.recurrent_layers": [True, False, True, False, True, False],
+            },
+            8_192,
+            6_586_368,
+        ),
+        ("qwen35", {"full_attention_interval": 0}, None, None),
+        ("qwen35", {"attention.head_count_kv": [0, 4]}, None, None),
+        ("qwen35", {"attention.head_count_kv": [True] * 33}, None, None),
+        ("qwen35", {"attention.head_count_kv": 5}, None, None),
+        ("qwen35", {"nextn_predict_layers": 33}, None, None),
+        ("qwen35", {"attention.recurrent_layers": [False]}, None, None),
+        ("qwen35", {"ssm.state_size": 10**9}, None, None),
+        ("qwen35", {"ssm.inner_size": 2048}, None, None),
+        ("unknown_hybrid", {}, None, None),
+    ],
+)
+def test_hybrid_slope_and_single_sequence_state(
+    arch, overrides, per_token, state_bytes
+):
+    model_info = {
+        "block_count": 33,
+        "context_length": 262_144,
+        "nextn_predict_layers": 1,
+        "full_attention_interval": 4,
+        "attention.head_count": 16,
+        "attention.head_count_kv": 4,
+        "attention.key_length": 256,
+        "attention.value_length": 256,
+        "ssm.conv_kernel": 4,
+        "ssm.group_count": 16,
+        "ssm.inner_size": 4096,
+        "ssm.state_size": 128,
+        "ssm.time_step_rank": 32,
+        **overrides,
+    }
+    maximum, estimate, fields = optimizer_ollama._architecture(
+        {
+            "general.architecture": arch,
+            **{f"{arch}.{key}": value for key, value in model_info.items()},
+        }
+    )
+    assert maximum == 262_144
+    assert estimate == per_token
+    assert fields.get("recurrent_state_bytes") == state_bytes
+
+
 def test_cache_corrupt_stale_and_bounded(tmp_path, profiles):
     hardware, model, runtime = profiles
     cache = optimizer.MeasurementCache(tmp_path / "measurements.json")
@@ -303,7 +373,8 @@ def test_effective_context_mismatch_is_failure(monkeypatch):
     assert "did not match" in result.error
 
 
-def test_runtime_residency_is_observation_not_backend(monkeypatch):
+@pytest.mark.parametrize("size_vram", [0, 100])
+def test_runtime_residency_is_observation_not_backend(monkeypatch, size_vram):
     run = optimizer.Run(True, 0.5, 0.1, 20, 100.0, 20, 40.0)
     monkeypatch.setattr(optimizer_ollama, "_one_run", lambda *a, **k: run)
     monkeypatch.setattr(
@@ -311,14 +382,19 @@ def test_runtime_residency_is_observation_not_backend(monkeypatch):
         "_json",
         lambda *a, **k: {
             "models": [
-                {"name": "m", "context_length": 4096, "size_vram": 100, "size": 200}
+                {
+                    "name": "m",
+                    "context_length": 4096,
+                    "size_vram": size_vram,
+                    "size": 200,
+                }
             ]
         },
     )
     result = optimizer_ollama.benchmark_ollama("m", 4096)
     assert result.successful
     assert result.effective_context == 4096
-    assert result.resident_vram_bytes == 100
+    assert result.resident_vram_bytes == size_vram
     assert result.resident_total_bytes == 200
 
 
@@ -358,6 +434,58 @@ def test_benchmark_rejects_model_digest_change_before_caching(monkeypatch):
     )
     assert not result.successful
     assert result.error and "digest" in result.error
+
+
+@pytest.mark.parametrize(
+    ("cached", "expected_rate"),
+    [(0, 40.0), (30, 10.0), (40, None), (41, None), (True, None), (None, None)],
+)
+def test_prompt_rate_uses_only_newly_evaluated_tokens(
+    monkeypatch, cached, expected_rate
+):
+    import io
+    import json
+
+    final = {
+        "response": "done",
+        "done": True,
+        "prompt_eval_count": 40,
+        "prompt_eval_duration": 10**9,
+        "eval_count": 10,
+        "eval_duration": 10**9,
+    }
+    if cached is not None:
+        final["prompt_eval_cached_count"] = cached
+    monkeypatch.setattr(
+        optimizer_ollama,
+        "urlopen",
+        lambda *a, **k: io.BytesIO(json.dumps(final).encode()),
+    )
+    result = optimizer_ollama._one_run("m", 4096, timeout_sec=1)
+    assert result.success
+    assert result.prompt_tokens == 40
+    assert result.prompt_tokens_per_second == expected_rate
+    assert result.prompt_cached_tokens == (
+        cached if type(cached) is int and 0 <= cached <= 40 else None
+    )
+
+
+def test_benchmark_distinguishes_thinking_from_first_visible_output(monkeypatch):
+    import io
+
+    stream = b'\n'.join((
+        b'{"thinking":"reason"}',
+        b'{"response":" "}',
+        b'{"response":"answer"}',
+        b'{"done":true,"prompt_eval_count":7,"eval_count":4,"eval_duration":1000000}',
+    ))
+    monkeypatch.setattr(optimizer_ollama, "urlopen", lambda *a, **k: io.BytesIO(stream))
+    clock = iter([0.0, 0.125, 0.25, 0.375, 0.5, 0.625])
+    monkeypatch.setattr(optimizer_ollama.time, "perf_counter", lambda: next(clock))
+    run = optimizer_ollama._one_run("m", 4096, timeout_sec=1)
+    assert run.success and run.first_token_seconds == 0.125
+    assert run.first_visible_seconds == 0.375
+    assert optimizer.summarize(4096, (run,) * 3).median_first_visible_seconds == 0.375
 
 
 def test_benchmark_stream_refuses_oversized_event(monkeypatch):

@@ -48,6 +48,8 @@ sys.dont_write_bytecode = True
 REFUSAL = "Refusing to act on an installation that cannot be verified."
 COMMANDS = (
     "status",
+    "chat-identity",
+    "chat-stream",
     "start",
     "stop",
     "runtime-info",

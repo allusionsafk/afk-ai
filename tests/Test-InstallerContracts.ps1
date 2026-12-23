@@ -33,7 +33,7 @@ $gatePath = Require-File 'scripts/Test-DistributionContracts.ps1'
 
 if (Test-Path -LiteralPath $versionPath) {
   $version = Get-Content -LiteralPath $versionPath -Raw | ConvertFrom-Json
-  Assert-True 'canonical installer filename' ($version.installer_name -eq 'AFKLocalAISetup-0.2.0-rc1-x64.exe')
+  Assert-True 'canonical installer filename' ($version.installer_name -eq 'AFKLocalAISetup-0.2.0-rc2-x64.exe')
 }
 if (Test-Path -LiteralPath $toolchainPath) {
   $toolchain = Get-Content -LiteralPath $toolchainPath -Raw | ConvertFrom-Json

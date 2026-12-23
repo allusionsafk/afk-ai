@@ -56,9 +56,10 @@ function New-TestInstaller {
 }
 
 $predecessorVersion = '0.1.99-test'
-$candidateVersion = '0.2.0-rc1'
+$version = Get-Content -LiteralPath (Join-Path $Root 'installer/version.json') -Raw | ConvertFrom-Json
+$candidateVersion = "$($version.display_version)"
 $predecessor = New-TestInstaller -DisplayVersion $predecessorVersion -FileVersion '0.1.99.0' -OutputDirectory (Join-Path $outputRoot 'predecessor')
-$candidate = New-TestInstaller -DisplayVersion $candidateVersion -FileVersion '0.2.0.0' -OutputDirectory (Join-Path $outputRoot 'candidate')
+$candidate = New-TestInstaller -DisplayVersion $candidateVersion -FileVersion "$($version.file_version)" -OutputDirectory (Join-Path $outputRoot 'candidate')
 $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToUpperInvariant()
 
 $evidence = [ordered]@{

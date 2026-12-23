@@ -42,6 +42,35 @@ def test_selected_quant_uses_all_shards_in_binary_budget_units() -> None:
     assert artifact.size_bytes == 6_442_450_944
 
 
+def test_a_draft_model_is_never_priced_as_the_model() -> None:
+    # File names and sizes from unsloth/Qwen4-35B-A3B-GGUF on 2026-12-22.
+    folder = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL"
+    tree = [
+        _file("MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", 240_357_440),
+        _file("MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", 2_006_805_984),
+        _file(f"{folder}-00001-of-00002.gguf", 24_719_106_144),
+        _file(f"{folder}-00002-of-00002.gguf", 11_520_258_240),
+    ]
+    artifact = scout_evidence.select_artefact(tree, model_scout.QUANT_PREFERENCE)
+    assert artifact is not None
+    assert artifact.quant == "UD-Q4_K_XL"
+    assert artifact.size_bytes == 36_239_364_384
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "draft-model-Q4_K_M.gguf",
+        "Eagle/model-Q4_K_M.gguf",
+        "ngram/model-Q4_K_M.gguf",
+        "imatrix-Q4_K_M.gguf",
+    ],
+)
+def test_a_repository_of_companions_offers_no_model(path: str) -> None:
+    tree = [_file(path, GIB)]
+    assert scout_evidence.select_artefact(tree, model_scout.QUANT_PREFERENCE) is None
+
+
 @pytest.mark.parametrize("size", [None, True, False, 0, -1, 1.5, "42", 2**53])
 def test_invalid_shard_size_never_prices_only_the_other_shard(size: object) -> None:
     artifact = scout_evidence.select_artefact(
@@ -126,6 +155,68 @@ def test_explicit_head_dimension_and_multihead_defaults_are_supported() -> None:
     assert scout_evidence.architecture_kv_gb(arch, ctx=8192, parallel=1) == 4.0
 
 
+def _hybrid_config(**changes):
+    return {
+        "model_type": "qwen3_5",
+        "text_config": {
+            "model_type": "qwen3_5_text",
+            "num_hidden_layers": 32,
+            "num_attention_heads": 16,
+            "num_key_value_heads": 4,
+            "head_dim": 256,
+            "max_position_embeddings": 262_144,
+            "layer_types": ["linear_attention"] * 24 + ["full_attention"] * 8,
+            "linear_conv_kernel_dim": 4,
+            "linear_key_head_dim": 128,
+            "linear_value_head_dim": 128,
+            "linear_num_key_heads": 16,
+            "linear_num_value_heads": 32,
+            **changes,
+        },
+    }
+
+
+def test_remote_hybrid_config_prices_full_attention_and_fixed_state() -> None:
+    arch = scout_evidence.parse_architecture(_hybrid_config())
+    assert arch is not None
+    assert arch.native_context == 262_144
+    assert arch.recurrent_state_bytes == 52_690_944
+    assert scout_evidence.architecture_kv_gb(arch, ctx=65_536, parallel=1) == 2.0
+    assert scout_evidence.architecture_kv_gb(arch, ctx=65_536, parallel=2) == 4.0
+
+
+def test_qwen3_next_config_supports_published_periodic_layout() -> None:
+    config = _hybrid_config()["text_config"]
+    config.pop("layer_types")
+    config.update(
+        model_type="qwen3_next",
+        full_attention_interval=4,
+        num_hidden_layers=48,
+        num_key_value_heads=2,
+    )
+    arch = scout_evidence.parse_architecture(config)
+    assert arch is not None
+    assert arch.recurrent_state_bytes == 79_036_416
+    assert scout_evidence.architecture_kv_gb(arch, ctx=65_536, parallel=1) == 1.5
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"layer_types": ["full_attention"], "full_attention_interval": 4},
+        {"layer_types": ["unknown"] * 32},
+        {"linear_key_head_dim": 256},
+        {"linear_num_value_heads": True},
+        {"linear_num_value_heads": 31},
+        {"model_type": "another_architecture"},
+    ],
+)
+def test_remote_hybrid_config_rejects_unrecognized_or_incomplete_layout(
+    changes,
+) -> None:
+    assert scout_evidence.parse_architecture(_hybrid_config(**changes)) is None
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -208,6 +299,14 @@ def test_prepare_stops_when_selected_file_is_larger_than_name_estimate(
     assert "SKIPPED pull" in logged[0]
 
 
+def test_prepare_refuses_a_file_too_small_to_be_the_model(monkeypatch) -> None:
+    code, said, logged = _prepare(monkeypatch, size_bytes=240_357_440)
+    assert code == 0
+    assert any("too small to be a 9B model" in line for line in said)
+    assert not any("--no-pull" in line for line in said)
+    assert "size contradicts model name" in logged[0]
+
+
 def test_prepare_includes_architecture_kv_even_when_weights_alone_fit(
     monkeypatch,
 ) -> None:
@@ -217,6 +316,20 @@ def test_prepare_includes_architecture_kv_even_when_weights_alone_fit(
     assert any("28GB" in line and "Skipping pull" in line for line in said)
     assert any("config architecture" in line for line in said)
     assert logged
+
+
+def test_prepare_includes_recurrent_state_at_memory_boundary(monkeypatch) -> None:
+    boundary = 25 * GIB - 52_690_944
+    _, said, logged = _prepare(
+        monkeypatch, size_bytes=boundary, config=_hybrid_config(), ctx=65_536
+    )
+    assert any("recurrent state" in line for line in said)
+    assert any("--no-pull" in line for line in said)
+    assert not logged
+    _, said, logged = _prepare(
+        monkeypatch, size_bytes=boundary + 1, config=_hybrid_config(), ctx=65_536
+    )
+    assert logged and any("Skipping pull" in line for line in said)
 
 
 def test_prepare_uses_conservative_f16_despite_unverified_cache_environment(

@@ -303,8 +303,12 @@ class _FakeMachine:
 
 
 def _deps(machine: _FakeMachine) -> product_runtime.StartDeps:
-    def inference(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
-        return 200, json.dumps({"done": True, "eval_count": 3, "response": "ok"})
+    def inference(
+        url: str, payload: dict[str, Any], *, timeout_sec: float
+    ) -> tuple[int, str]:
+        return 200, json.dumps(
+            {"model": payload["model"], "done": True, "eval_count": 3, "response": "ok"}
+        )
 
     clock = iter(float(i) for i in range(100000))
     return product_runtime.StartDeps(

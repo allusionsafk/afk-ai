@@ -218,6 +218,8 @@ Assert-True 'a missing rule is never reported as verified' (-not (@($script:Prin
 
 $declined = Invoke-Secure -ToolExit 2 -Rule $null
 Assert-True 'a declined or failed apply fails setup' ($declined)
+$stale = Invoke-Secure -ToolExit 2 -Rule (New-Rule)
+Assert-True 'a failed apply cannot rely on old evidence' ($stale)
 $disabled = Invoke-Secure -ToolExit 0 -Rule (New-Rule @{ Enabled = 'False' })
 Assert-True 'a rule that exists but is disabled fails setup' ("$disabled" -match 'not enabled')
 
@@ -233,6 +235,10 @@ $dryRun = Invoke-Secure -ToolExit 0 -Rule $null -WhatIf
 Assert-True 'a dry run changes no firewall and claims nothing' ($null -eq $dryRun -and -not @($script:Calls | Where-Object { @($_.ArgumentList) -contains '-Apply' }).Count)
 
 # ------------------------------------------------------------- false copy
+$plan = [IO.File]::ReadAllText($installer).Split([string[]]@('$Phases = @('), [StringSplitOptions]::None)[1]
+Assert-True 'protection precedes runtime setup' ($plan -match "(?s)Name = 'secure'.*Name = 'runtime'.*Name = 'ollama-docker'.*Name = 'pulls'")
+Assert-True 'resume never trusts a previous protection check' ($script:InstallerAlwaysRunPhases -contains 'secure')
+Assert-True 'binding requires fresh adapter evidence' ($plan.Length -gt 0 -and [IO.File]::ReadAllText($installer) -match '(?s)function Invoke-PhaseOllamaDocker.*?Get-AfkPhysicalAdapterAliases.*?Get-AfkFirewallRuleProblems.*?throw.*?Set-OllamaHostEnv')
 Write-Host '-- no unverified security claims' -ForegroundColor Cyan
 $setupText = [IO.File]::ReadAllText($installer)
 foreach ($claim in @('loopback[- ]only', 'no LAN exposure', 'bind to loopback', 'firewall hardening skipped', 'pwsh\.exe')) {

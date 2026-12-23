@@ -89,11 +89,21 @@ if (Test-Path -LiteralPath $lifecyclePath) {
 }
 if (Test-Path -LiteralPath $upgradePath) {
   $text = Get-ContractText -Path $upgradePath
-  foreach ($needle in @('0.1.99-test', '0.2.0-rc1', 'sentinel', 'TestAppId', 'DisplayVersion', 'state_preserved', 'stale_program_files_removed', 'Test-OwnedRuntime')) {
+  foreach ($needle in @('0.1.99-test', 'version.json', 'sentinel', 'TestAppId', 'DisplayVersion', 'state_preserved', 'stale_program_files_removed', 'Test-OwnedRuntime')) {
     Assert-True "upgrade harness contains $needle" ($text -match [regex]::Escape($needle))
   }
   Assert-True 'upgrade harness waits for asynchronous uninstall cleanup' ($text -match 'Wait-PathAbsent')
 }
+
+$publicPath = Join-Path $Root 'scripts/Test-PublicUpgrade.ps1'
+$text = Get-ContractText -Path $publicPath
+Assert-True 'published upgrade pins the released bytes' ($text -match 'E380AA5C70BC4820DF9F6C93E9D0602A3E9D0DF501586090FACB67C4F7C7447A')
+Assert-True 'published upgrade refuses a used PC before installing' ($text.IndexOf('This test refuses to touch it') -ge 0 -and $text.IndexOf('This test refuses to touch it') -lt $text.IndexOf('Invoke-BoundedProcess'))
+Assert-Throws 'published upgrade rejects other predecessor bytes' {
+  & $publicPath -PublicInstaller $PSCommandPath -InstallerPath $PSCommandPath -ExpectedSha256 ('0' * 64) -ReportPath (Join-Path $dir 'never.json')
+}
+$candidateFlow = Get-ContractText -Path (Join-Path $Root '.github/workflows/release-candidate.yml')
+Assert-True 'candidate workflow upgrades the published bytes to the built bytes' ($candidateFlow -match "(?s)Test-PublicUpgrade\.ps1.*?steps\.build\.outputs\.installer.*?steps\.build\.outputs\.sha256")
 
 Write-Host ''
 if ($script:Fail) {

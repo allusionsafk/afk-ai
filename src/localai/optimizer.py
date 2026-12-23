@@ -72,6 +72,11 @@ class ModelProfile:
     kv_bytes_per_token: int | None
     architecture: dict[str, int]
 
+    @property
+    def recurrent_state_bytes(self) -> int | None:
+        value = self.architecture.get("recurrent_state_bytes")
+        return value if type(value) is int and 0 <= value <= GIB else None
+
 
 @dataclass(frozen=True)
 class RuntimeProfile:
@@ -91,6 +96,8 @@ class Run:
     decode_tokens: int | None
     decode_tokens_per_second: float | None
     error: str | None = None
+    prompt_cached_tokens: int | None = None
+    first_visible_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,7 @@ class Measurement:
     effective_context: int | None = None
     resident_vram_bytes: int | None = None
     resident_total_bytes: int | None = None
+    median_first_visible_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -190,8 +198,13 @@ def summarize(ctx: int, runs: tuple[Run, ...]) -> Measurement:
         median_first_token_seconds=(
             middle([r.first_token_seconds for r in good]) if ok else None
         ),
+        median_first_visible_seconds=(
+            middle([r.first_visible_seconds for r in good]) if ok else None
+        ),
         median_prompt_tokens_per_second=(
-            middle([r.prompt_tokens_per_second for r in good]) if ok else None
+            middle([r.prompt_tokens_per_second for r in good])
+            if ok and all(r.prompt_cached_tokens is not None for r in good)
+            else None
         ),
         median_decode_tokens_per_second=(
             middle([r.decode_tokens_per_second for r in good]) if ok else None
@@ -257,7 +270,7 @@ def estimate_context(
     total_budget = max(0, hardware.ram_total_bytes - 5 * GIB)
     available_budget = max(0, hardware.ram_available_bytes - 2 * GIB)
     budget = min(total_budget, available_budget)
-    demand = model.artifact_bytes + kv
+    demand = model.artifact_bytes + kv + (model.recurrent_state_bytes or 0)
     safe = demand <= budget
     reason = (
         "estimated memory headroom" if safe else "estimated memory exceeds headroom"
@@ -285,8 +298,24 @@ def _valid_run(run: Run) -> bool:
         and isinstance(run.first_token_seconds, (int, float))
         and math.isfinite(run.first_token_seconds)
         and 0 < run.first_token_seconds <= run.total_seconds
-        and isinstance(run.prompt_tokens, int)
+        and (
+            run.first_visible_seconds is None
+            or (
+                type(run.first_visible_seconds) in (int, float)
+                and math.isfinite(run.first_visible_seconds)
+                and run.first_token_seconds <= run.first_visible_seconds
+                <= run.total_seconds
+            )
+        )
+        and type(run.prompt_tokens) is int
         and run.prompt_tokens > 0
+        and (
+            run.prompt_cached_tokens is None
+            or (
+                type(run.prompt_cached_tokens) is int
+                and 0 <= run.prompt_cached_tokens <= run.prompt_tokens
+            )
+        )
         and isinstance(run.decode_tokens, int)
         and run.decode_tokens > 0
         and isinstance(run.decode_tokens_per_second, (int, float))
@@ -478,7 +507,7 @@ def recommend(
         prompt_tokens = successful[chosen].runs[0].prompt_tokens
         reasons.append(
             f"three runs completed at configured context {chosen}; "
-            f"prompt was {prompt_tokens or 'unknown'} tokens"
+            f"first run reported {prompt_tokens or 'unknown'} prompt tokens"
         )
         reasons.append(f"{eligible[chosen].reason}; KV: {eligible[chosen].kv_method}")
         if eligible[chosen].gpu_fit_estimate is False:

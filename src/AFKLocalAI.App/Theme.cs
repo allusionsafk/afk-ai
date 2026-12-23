@@ -9,19 +9,19 @@ namespace AFKLocalAI.App;
 /// </summary>
 public static class Theme
 {
-    public static readonly Color Background = Color.FromArgb(248, 247, 243);   // paper
-    public static readonly Color Rail = Color.FromArgb(238, 236, 230);
-    public static readonly Color RailBorder = Color.FromArgb(217, 215, 207);
+    public static readonly Color Background = Color.FromArgb(250, 250, 246);   // paper
+    public static readonly Color Rail = Color.FromArgb(235, 240, 232);
+    public static readonly Color RailBorder = Color.FromArgb(215, 224, 212);
     public static readonly Color Surface = Color.FromArgb(255, 255, 255);
     public static readonly Color SurfaceBorder = Color.FromArgb(222, 221, 215);
     public static readonly Color Elevated = Color.FromArgb(240, 239, 233);     // hover
     public static readonly Color Sunken = Color.FromArgb(245, 243, 237);       // logs, details
     public static readonly Color Border = Color.FromArgb(201, 201, 194);
-    public static readonly Color PrimaryText = Color.FromArgb(37, 38, 34);
+    public static readonly Color PrimaryText = Color.FromArgb(46, 62, 55);
     public static readonly Color SecondaryText = Color.FromArgb(78, 81, 75);
     public static readonly Color MutedText = Color.FromArgb(101, 104, 98);
-    public static readonly Color Action = Color.FromArgb(41, 45, 43);
-    public static readonly Color ActionHover = Color.FromArgb(70, 73, 71);
+    public static readonly Color Action = Color.FromArgb(57, 102, 80);
+    public static readonly Color ActionHover = Color.FromArgb(46, 86, 67);
     public static readonly Color Link = Color.FromArgb(52, 70, 91);
     public static readonly Color Success = Color.FromArgb(47, 104, 68);
     public static readonly Color SuccessSurface = Color.FromArgb(229, 239, 229);
@@ -56,7 +56,7 @@ public static class Theme
         {
             Text = text,
             AutoSize = true,
-            MinimumSize = new Size(120, 40),
+            MinimumSize = new Size(120, 44),
             Padding = new Padding(16, 2, 16, 2),
             Margin = new Padding(0, 0, 10, 0),
             FlatStyle = FlatStyle.Flat,
@@ -123,6 +123,8 @@ public static class Theme
 /// <summary>A real WinForms button with the workbench's modest radius and visible states.</summary>
 public sealed class WorkbenchButton : Button
 {
+    internal string? NavigationIcon { get; init; }
+    internal bool CurrentPage { get; set; }
     private bool _hovered;
     private bool _pressed;
 
@@ -160,15 +162,25 @@ public sealed class WorkbenchButton : Button
             using var border = new Pen(stroke, 1);
             e.Graphics.DrawPath(border, path);
         }
+        if (NavigationIcon is not null)
+        {
+            var iconBounds = new Rectangle(LogicalToDeviceUnits(12), 0, LogicalToDeviceUnits(24), Height);
+            using var icons = new Font("Segoe MDL2 Assets", 12f);
+            TextRenderer.DrawText(e.Graphics, NavigationIcon, icons, iconBounds,
+                CurrentPage && !highContrast ? Theme.Action : ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+        }
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
             TextFormatFlags.NoPrefix | (TextAlign == ContentAlignment.MiddleLeft ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter);
         var textRectangle = Rectangle.Inflate(ClientRectangle, -Math.Max(8, Padding.Left), -2);
+        if (NavigationIcon is not null)
+            textRectangle = new Rectangle(LogicalToDeviceUnits(46), 0, Width - LogicalToDeviceUnits(52), Height);
         TextRenderer.DrawText(e.Graphics, Text, Font, textRectangle, ink, flags);
         if (Focused && ShowFocusCues)
         {
             var focus = Rectangle.Inflate(rectangle, -3, -3);
             using var focusPath = RoundedPath(focus, LogicalToDeviceUnits(5));
-            using var pen = new Pen(highContrast ? SystemColors.Highlight : (fill == Theme.Action ? Color.White : Theme.Action), 1.5f)
+            using var pen = new Pen(highContrast ? SystemColors.Highlight : (BackColor == Theme.Action ? Color.White : Theme.Action), 1.5f)
             { DashStyle = DashStyle.Dot };
             e.Graphics.DrawPath(pen, focusPath);
         }

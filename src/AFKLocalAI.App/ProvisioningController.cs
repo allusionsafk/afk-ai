@@ -41,6 +41,11 @@ public sealed class ProvisioningController
 
     public ProcessSpec Start() => Engine("start", "start");
 
+    internal ProcessSpec ChatIdentity() => Engine("chat-identity", "chat-identity");
+
+    internal ProcessSpec ChatStream(ChatServiceInstance instance) =>
+        Engine("chat-stream", "chat-stream", "--container", instance.Container, "--epoch", instance.Epoch);
+
     /// <summary>Stops only what this installation can prove it owns.</summary>
     public ProcessSpec Stop() => Engine("stop", "stop");
 
@@ -48,7 +53,7 @@ public sealed class ProvisioningController
 
     public ProcessSpec UtilityReport(bool enrich = false) => enrich
         ? Engine("utility-report", "utility-report", "--json", "--enrich")
-        : Engine("utility-report", "utility-report", "--json");
+        : Engine("utility-report", "utility-report", "--json", "--enrich-configured");
 
     public ProcessSpec UtilityOptimize(string model, bool measure = false) => measure
         ? Engine("utility-optimize", "utility-optimize", "--model", model, "--measure")

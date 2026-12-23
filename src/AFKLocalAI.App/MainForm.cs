@@ -4,11 +4,11 @@ using System.Text.Json;
 
 namespace AFKLocalAI.App;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     public static IReadOnlySet<string> AccessibilityContract { get; } = new HashSet<string>
     {
-        "Prerequisite status", "Setup progress", "Primary action", "Retry prerequisite check",
+        "Prerequisite status", "Setup progress", "Retry prerequisite check",
         "Open diagnostics", "Open support", "Product status", "Status detail", "Service details",
         "Activity", "Check again", "Stop AFK AI", "Cancel operation", "Download progress",
         "Installed model fit", "Why this model fits", "Use selected installed model",
@@ -17,9 +17,13 @@ public sealed class MainForm : Form
     };
     public static Type ProcessRunnerType => typeof(HiddenProcessRunner);
 
-    private enum Screen { Setup, Home, Models, Optimization, About }
+    private enum Screen { Setup, Home, Chat, Models, Optimization, Help, About }
 
     private readonly AppPaths _paths;
+
+    private ChatWorkspace? _chat;
+    private DateTimeOffset _lastChatProbe;
+    private bool _chatProbeInFlight;
     private readonly ProductInfo _product;
     private readonly ProvisioningStateStore _stateStore;
     private readonly ProvisioningController _controller;
@@ -48,11 +52,10 @@ public sealed class MainForm : Form
     private string? _optimizationModel;
     private CancellationTokenSource? _utilityOperation;
 
-    private readonly Panel _content = new() { Dock = DockStyle.Fill, Padding = new Padding(56, 44, 56, 32) };
+    private readonly Panel _content = new() { AutoScroll = true, Dock = DockStyle.Fill, Padding = new Padding(56, 44, 56, 32) };
 
     // Setup screen.
     private readonly Label _headline = new() { AutoSize = true, UseMnemonic = false };
-    private readonly Label _subtitle = new() { AutoSize = true, MaximumSize = new Size(780, 0) };
     private readonly TableLayoutPanel _status = new() { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 3 };
     private readonly TextBox _progress = new()
     {
@@ -81,7 +84,7 @@ public sealed class MainForm : Form
     private readonly Button _homeCheck = Theme.Button("Check again");
     private readonly Button _homeStop = Theme.Button("Stop");
     private readonly Button _homeCancel = Theme.Button("Cancel");
-    private readonly Button _homeDiagnostics = Theme.Button("Diagnostics");
+    private readonly Button _homeDiagnostics = Theme.Button("Help & data");
     private readonly LinkLabel _homeDetailsToggle = new() { AutoSize = true, Text = "Show details" };
     private readonly TableLayoutPanel _homeServices = new() { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 3, Visible = false, AccessibleName = "Service details" };
     private readonly TextBox _homeActivity = new()
@@ -95,9 +98,10 @@ public sealed class MainForm : Form
     private bool _homeDetailsExpanded;
     private HomeAction _homeAction = HomeAction.Wait;
 
-    public MainForm(AppPaths paths, ProductInfo product, bool aboutOnly, Icon icon)
+    public MainForm(AppPaths paths, ProductInfo product, bool aboutOnly, Icon icon, bool embeddedChat = false)
     {
         _paths = paths;
+        _chatOptIn = embeddedChat && !aboutOnly;
         _product = product;
         _stateStore = new ProvisioningStateStore(paths);
         _controller = new ProvisioningController(paths);
@@ -120,21 +124,20 @@ public sealed class MainForm : Form
         KeyPreview = true;
 
         Controls.Add(BuildShell());
-        _primary.AccessibleName = "Primary action";
+        Disposed += (_, _) => { _homeArt.Dispose(); _chatArt.Dispose(); };
         _retry.AccessibleName = "Retry prerequisite check";
         _primary.Click += (_, _) => Guard(RunPrimaryActionAsync);
         _retry.Click += (_, _) => Guard(RefreshPreflightAsync);
 
-        _homePrimary.AccessibleName = "Primary action";
         _homeCheck.AccessibleName = "Check again";
         _homeStop.AccessibleName = "Stop AFK AI";
         _homeCancel.AccessibleName = "Cancel operation";
-        _homeDiagnostics.AccessibleName = "Open diagnostics";
+        _homeDiagnostics.AccessibleName = "Help and diagnostic reports";
         _homePrimary.Click += (_, _) => Guard(RunHomeActionAsync);
         _homeCheck.Click += (_, _) => Guard(() => RefreshHomeAsync(qualify: true));
         _homeStop.Click += (_, _) => Guard(StopAsync);
         _homeCancel.Click += (_, _) => _operation?.Cancel();
-        _homeDiagnostics.Click += (_, _) => Guard(OpenDiagnosticsAsync);
+        _homeDiagnostics.Click += (_, _) => ShowHelp();
         _progressLabel.LinkClicked += (_, _) => SetSetupDetails(!_setupLogSurface.Visible);
         _homeDetailsToggle.LinkClicked += (_, _) => SetHomeDetails(!_homeDetailsExpanded);
 
@@ -157,7 +160,12 @@ public sealed class MainForm : Form
         _optimizationPage.CancelRequested += CancelUtilityOperation;
 
         _refreshTimer.Tick += (_, _) => Guard(OnRefreshTickAsync);
-        _content.Resize += (_, _) => { if (_screen is Screen.Home or Screen.About) SetPagePadding(home: true); };
+        _content.Resize += (_, _) =>
+        {
+            if (_screen is Screen.Home or Screen.About) SetPagePadding(home: true);
+            else if (_screen == Screen.Setup) FitSetupText();
+            if (_screen == Screen.Home) FitHome();
+        };
         Activated += (_, _) => Guard(OnActivatedAsync);
         FormClosing += OnFormClosing;
 
@@ -201,7 +209,7 @@ public sealed class MainForm : Form
 
     private Control BuildSidebar()
     {
-        var panel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Rail,
+        var panel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Rail, AutoScroll = true,
             Padding = new Padding(LogicalToDeviceUnits(20), LogicalToDeviceUnits(26),
                 LogicalToDeviceUnits(16), LogicalToDeviceUnits(20)), Margin = Padding.Empty };
         panel.Paint += (_, eventArgs) =>
@@ -217,8 +225,8 @@ public sealed class MainForm : Form
         var mark = new PictureBox { Size = LogicalToDeviceUnits(new Size(36, 36)), AccessibleName = "AFK AI",
             Margin = new Padding(0, LogicalToDeviceUnits(2), LogicalToDeviceUnits(12), 0) };
         mark.Paint += (_, eventArgs) => Theme.PaintWordmark(eventArgs.Graphics, new Rectangle(1, 1, mark.Width - 3, mark.Height - 3));
-        var name = new Label { Text = "AFK AI", AutoSize = true, Font = Theme.Display(14, FontStyle.Bold), ForeColor = Theme.PrimaryText, Margin = Padding.Empty };
-        var version = new Label { Text = $"{ChannelLabel} · {_product.DisplayVersion}", AutoSize = true, Font = Theme.Font(8.5f), ForeColor = Theme.MutedText, Margin = new Padding(1, 0, 0, 0) };
+        var name = new Label { Text = "AFK AI", AutoSize = true, Font = Theme.Display(15, FontStyle.Bold), ForeColor = Theme.PrimaryText, Margin = Padding.Empty };
+        var version = new Label { Text = $"{ChannelLabel} · {_product.DisplayVersion}", AutoSize = true, Font = Theme.Font(9), ForeColor = Theme.SecondaryText, Margin = new Padding(1, 0, 0, 0) };
         lockup.Controls.Add(mark, 0, 0);
         lockup.SetRowSpan(mark, 2);
         lockup.Controls.Add(name, 1, 0);
@@ -228,9 +236,17 @@ public sealed class MainForm : Form
         var navigation = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
-            Location = new Point(LogicalToDeviceUnits(12), LogicalToDeviceUnits(132)),
+            Location = new Point(LogicalToDeviceUnits(12), LogicalToDeviceUnits(98)),
             Width = LogicalToDeviceUnits(200), BackColor = Theme.Rail
         };
+        void Group(string caption)
+        {
+            var label = Section(caption);
+            label.ForeColor = Theme.SecondaryText;
+            label.Margin = new Padding(LogicalToDeviceUnits(13), LogicalToDeviceUnits(14), 0, LogicalToDeviceUnits(6));
+            navigation.Controls.Add(label);
+        }
+        Group("WORKSPACE");
         navigation.Controls.Add(NavigationButton(Screen.Home, "Home", () => Guard(async () =>
         {
             if (AppModeResolver.Resolve(_state) != AppMode.Home) { RenderSetup(); return; }
@@ -238,39 +254,31 @@ public sealed class MainForm : Form
             _refreshTimer.Start();
             await RefreshHomeAsync(qualify: _home.NeedsQualification);
         })));
+        navigation.Controls.Add(NavigationButton(Screen.Chat, "Chat", () => Guard(OpenChatAsync)));
+        Group("THIS PC");
         navigation.Controls.Add(NavigationButton(Screen.Setup, "Setup & repair", () => Guard(async () =>
         {
             if (IsBusy) return;
             RenderSetup();
             await RefreshPreflightAsync();
         })));
-        navigation.Controls.Add(NavigationButton(Screen.Models, "Models & fit", () => Guard(async () =>
+        navigation.Controls.Add(NavigationButton(Screen.Models, "Models", () => Guard(async () =>
         {
             if (IsBusy) return;
             RenderModels();
             await RefreshModelsAsync();
         })));
-        navigation.Controls.Add(NavigationButton(Screen.Optimization, "Optimization", () => Guard(async () =>
+        navigation.Controls.Add(NavigationButton(Screen.Optimization, "Performance", () => Guard(async () =>
         {
             if (IsBusy) return;
             RenderOptimization();
             await RefreshOptimizationAsync();
         })));
-        navigation.Controls.Add(SideButton("Diagnostics", () => Guard(OpenDiagnosticsAsync)));
-        navigation.Controls.Add(SideButton("Data folder", () => OpenPath(_paths.DataRoot)));
+        Group("SUPPORT");
+        navigation.Controls.Add(NavigationButton(Screen.Help, "Help & data", ShowHelp));
         navigation.Controls.Add(NavigationButton(Screen.About, "About", ShowAbout));
         panel.Controls.Add(navigation);
         UpdateNavigation();
-
-        var support = SideButton("Support", () => OpenExternal(_product.SupportUrl));
-        support.AccessibleName = "Open support";
-        // Placed from the rail's real height: a bottom anchor taken before the rail
-        // is sized keeps the button below the window at every size.
-        panel.Controls.Add(support);
-        void PlaceSupport() => support.Location =
-            new Point(navigation.Left, Math.Max(navigation.Bottom, panel.ClientSize.Height - panel.Padding.Bottom - support.Height));
-        panel.Resize += (_, _) => PlaceSupport();
-        PlaceSupport();
         return panel;
     }
 
@@ -283,13 +291,15 @@ public sealed class MainForm : Form
 
     private void UpdateNavigation()
     {
+        if (_screen != Screen.Chat) _chat?.CancelPendingConnection();
         foreach (var (screen, button) in _navigation)
         {
             var selected = screen == _screen;
-            button.BackColor = selected ? Theme.Surface : Theme.Rail;
+            if (button is WorkbenchButton item) item.CurrentPage = selected;
+            button.BackColor = selected ? Color.FromArgb(211, 227, 212) : Theme.Rail;
             button.ForeColor = selected ? Theme.PrimaryText : Theme.SecondaryText;
             button.Font = Theme.Font(10, selected ? FontStyle.Bold : FontStyle.Regular);
-            button.FlatAppearance.BorderSize = selected ? 1 : 0;
+            button.FlatAppearance.BorderSize = 0;
             button.FlatAppearance.BorderColor = Theme.SurfaceBorder;
             button.Invalidate();
         }
@@ -299,15 +309,21 @@ public sealed class MainForm : Form
     {
         var button = new WorkbenchButton
         {
+            NavigationIcon = text switch
+            {
+                "Home" => "\uE80F", "Chat" => "\uE8BD", "Setup & repair" => "\uE90F",
+                "Models" => "\uF158", "Performance" => "\uE9D9", "Help & data" => "\uE897", _ => "\uE946"
+            },
+            AccessibleDescription = "Workspace navigation",
             Text = text, Width = LogicalToDeviceUnits(196), Height = LogicalToDeviceUnits(40), TextAlign = ContentAlignment.MiddleLeft,
             FlatStyle = FlatStyle.Flat, BackColor = Theme.Rail, ForeColor = Theme.SecondaryText,
             Font = Theme.Font(10), Cursor = Cursors.Hand, Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(2)),
             Padding = new Padding(LogicalToDeviceUnits(12), 0, 0, 0), AccessibleName = text, UseMnemonic = false
         };
         button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = Theme.Elevated;
-        button.FlatAppearance.MouseDownBackColor = Theme.SurfaceBorder;
-        button.Click += (_, _) => action();
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(222, 232, 221);
+        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(202, 220, 203);
+        button.Click += (_, _) => { if (!IsBusy && !_checkingSetup && _question is null) action(); };
         return button;
     }
 
@@ -330,6 +346,15 @@ public sealed class MainForm : Form
                     "Something went wrong while AFK AI was working. Check again, or create a diagnostics report for support.",
                     RepairNeeded: false));
             }
+            else if (_screen == Screen.Help)
+            {
+                ShowHelp();
+                if (_content.Controls[0] is FlowLayoutPanel page) page.Controls.Add(Copy("Could not complete this action. Check available disk space and file access."));
+            }
+            else if (_screen == Screen.Chat)
+            {
+                _chat?.ShowStatus("Chat could not open. Try reconnecting or use your browser.", canRetry: true);
+            }
             else
             {
                 ShowFailure("Something went wrong", exception.Message);
@@ -344,12 +369,21 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs eventArgs)
     {
-        if (IsBusy && _operationName is "setup" or "repair" && eventArgs.CloseReason == CloseReason.UserClosing)
+        if (!_confirmedExit && eventArgs.CloseReason == CloseReason.UserClosing &&
+            IsBusy && _operationName is "setup" or "repair")
         {
-            var answer = MessageBox.Show(
-                "AFK AI is still setting up. If you close now, setup stops where it is; open AFK AI again to continue.\n\nClose anyway?",
-                "AFK AI", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (answer != DialogResult.Yes) { eventArgs.Cancel = true; return; }
+            eventArgs.Cancel = true;
+            if (_question is null)
+            {
+                Guard(async () =>
+                {
+                    if (!await AskAsync("Pause setup and quit?",
+                        "Setup will stop. Open AFK AI again to continue from the last saved step.", "Pause and quit")) return;
+                    _confirmedExit = true;
+                    Close();
+                });
+            }
+            return;
         }
         _refreshTimer.Stop();
         // Cancelling kills the whole child process tree, so no engine process is
@@ -357,6 +391,8 @@ public sealed class MainForm : Form
         _operation?.Cancel();
         _utilityOperation?.Cancel();
         _lifetime.Cancel();
+        _question?.TrySetResult(false);
+        _chat?.Dispose();
     }
 
     // ------------------------------------------------------------------- home
@@ -368,7 +404,7 @@ public sealed class MainForm : Form
         UpdateNavigation();
         SetPagePadding(home: true);
         _content.Controls.Clear();
-        _homeStatus.Font = Theme.Font(10, FontStyle.Bold);
+        _homeStatus.Font = Theme.Font(11, FontStyle.Bold);
         _homeStatus.Margin = new Padding(2, 0, 0, 6);
         _homeHeadline.Font = Theme.Display(28, FontStyle.Bold);
         _homeHeadline.ForeColor = Theme.PrimaryText;
@@ -376,7 +412,7 @@ public sealed class MainForm : Form
         _homeDetail.Font = Theme.Font(11);
         _homeDetail.ForeColor = Theme.SecondaryText;
         _homeDetail.Margin = new Padding(3, 8, 0, 0);
-        _homeModel.Font = Theme.Mono(9.5f);
+        _homeModel.Font = Theme.Font(10, FontStyle.Bold);
         _homeModel.ForeColor = Theme.SecondaryText;
         _homeModel.Margin = new Padding(3, 10, 0, 0);
         _homeUpdated.Font = Theme.Font(9);
@@ -397,6 +433,7 @@ public sealed class MainForm : Form
         _homeActivityHeading.Padding = new Padding(0, 15, 0, 5);
 
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 18) };
+        header.Controls.Add(_homeArt);
         header.Controls.Add(_homeStatus);
         header.Controls.Add(_homeHeadline);
         header.Controls.Add(_homeDetail);
@@ -414,7 +451,7 @@ public sealed class MainForm : Form
 
         var privacy = new Label
         {
-            Text = "On this PC · Local by default: chat and model traffic stay on this PC unless you change the advanced network settings.",
+            Text = "Local by default   /   Use Stop when you’re done with local services. Downloads and web features need internet.",
             Dock = DockStyle.Bottom, Padding = new Padding(2, LogicalToDeviceUnits(14), 0, 0),
             ForeColor = Theme.SecondaryText, Font = Theme.Font(9)
         };
@@ -435,6 +472,8 @@ public sealed class MainForm : Form
     private void SetHomeDetails(bool expanded)
     {
         _homeDetailsExpanded = expanded;
+        FitHome();
+        _homeDiagnostics.Visible = expanded && _homeAction != HomeAction.Diagnostics;
         _homeDetailsToggle.Text = expanded ? "Hide details" : "Show details";
         _homeServices.Visible = expanded;
         _homeServicesHeading.Visible = expanded;
@@ -454,18 +493,19 @@ public sealed class MainForm : Form
         _homeStatus.Text = $"{state.Symbol}  {state.Label}";
         _homeStatus.ForeColor = Theme.ToneColor(state.Tone);
         _homeDetail.Text = view.Detail;
-        _homeModel.Text = _home.Latest?.Model is { Length: > 0 } model ? $"Configured model  {model}" : "";
+        _homeModel.Text = (_home.Latest?.Model ?? _home.Qualified?.Model) is { Length: > 0 } model ? $"Configured model  {model}" : "";
         _homeModel.Visible = _homeModel.Text.Length > 0;
+        _homeUpdated.Visible = _home.ObservedAt is not null;
         _homeUpdated.Text = _home.ObservedAt is { } at ? $"Last checked {at.ToLocalTime():t}" : "";
         _homeAction = view.Primary;
-        _homePrimary.Text = view.PrimaryLabel;
-        _homePrimary.Enabled = view.PrimaryEnabled && !IsBusy;
+        _homePrimary.Text = view.Primary == HomeAction.Diagnostics ? "Get help" : view.PrimaryLabel;
+        _homePrimary.Enabled = view.PrimaryEnabled && !IsBusy && !_probeInFlight;
         _homeCheck.Enabled = !IsBusy && !_probeInFlight;
         _homeCheck.Visible = view.Primary != HomeAction.Check;
         _homeStop.Visible = view.CanStop && !IsBusy;
         _homeCancel.Visible = IsBusy && _operationName == "start";
         _homeDiagnostics.Enabled = !IsBusy;
-        _homeDiagnostics.Visible = view.Primary != HomeAction.Diagnostics;
+        _homeDiagnostics.Visible = _homeDetailsExpanded && view.Primary != HomeAction.Diagnostics;
         RenderServices(_home.Latest?.Services ?? Array.Empty<ProductService>());
     }
 
@@ -567,6 +607,17 @@ public sealed class MainForm : Form
 
     private async Task OnRefreshTickAsync()
     {
+        if (_screen == Screen.Chat)
+        {
+            var chatNow = DateTimeOffset.UtcNow;
+            if (_chat is not { Origin: not null } chat || IsBusy || _chatProbeInFlight ||
+                WindowState == FormWindowState.Minimized || !Visible || chatNow - _lastChatProbe < TimeSpan.FromSeconds(5)) return;
+            _lastChatProbe = chatNow;
+            _chatProbeInFlight = true;
+            try { await chat.CheckConnectionAsync(_lifetime.Token); }
+            finally { _chatProbeInFlight = false; }
+            return;
+        }
         if (_screen != Screen.Home || IsBusy || _probeInFlight || WindowState == FormWindowState.Minimized || !Visible) return;
         var now = DateTimeOffset.UtcNow;
         if (RefreshPolicy.ShouldAutoQualify(_home, _lastAutoQualify, now))
@@ -591,12 +642,126 @@ public sealed class MainForm : Form
         HomeAction.Start => StartAsync(),
         HomeAction.Repair => RepairAsync(),
         HomeAction.Check => RefreshHomeAsync(qualify: true),
-        HomeAction.Diagnostics => OpenDiagnosticsAsync(),
+        HomeAction.Diagnostics => GoToHelpAsync(),
         _ => Task.CompletedTask
     };
 
-    /// <summary>Open Chat is a gate: fresh engine evidence first, browser second.</summary>
     private async Task OpenChatAsync()
+    {
+        if (IsBusy) return;
+        if (_probeInFlight)
+        {
+            if (_screen == Screen.Home) _homeDetail.Text = "Checking your PC. Open Chat when the check finishes.";
+            return;
+        }
+        if (AppModeResolver.Resolve(_state) != AppMode.Home)
+        {
+            RenderSetup();
+            await RefreshPreflightAsync();
+            return;
+        }
+
+        if (!_chatOptIn) { ShowChatChoice(); return; }
+        var chat = RenderChat();
+        chat.ShowChecking();
+        var origin = await VerifyChatAsync();
+        if (_screen != Screen.Chat || _lifetime.IsCancellationRequested) return;
+        if (origin is null)
+        {
+            chat.ShowUnavailable();
+            return;
+        }
+        ChatServiceInstance? instance;
+        var operation = BeginOperation("check-chat-identity");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(operation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(14));
+            var result = await _runner.RunAsync(_controller.ChatIdentity(), cancellationToken: timeout.Token);
+            instance = result.Succeeded ? ChatServiceInstance.Parse(result.StandardOutput) : null;
+        }
+        catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            instance = null;
+        }
+        finally { EndOperation(); }
+
+        if (_screen != Screen.Chat || _lifetime.IsCancellationRequested) return;
+        if (instance is null)
+        {
+            chat.ShowIdentityUnavailable();
+            _log.Append("chat", "embedded", "refused", "CHAT_IDENTITY_UNAVAILABLE");
+            return;
+        }
+        _log.Append("chat", "embedded", "attempted", "INSTANCE_CONFIRMED");
+        var presentation = await chat.ConnectAsync(instance, _controller.ChatStream(instance), _lifetime.Token);
+        _log.Append("chat", "embedded", presentation.Status, presentation.Code);
+    }
+
+    private ChatWorkspace RenderChat()
+    {
+        CancelUtilityOperation();
+        if (_chat is null)
+        {
+            _chat = new ChatWorkspace(_paths.DataRoot);
+            _chat.ReconnectRequested += () => Guard(OpenChatAsync);
+            _chat.BrowserRequested += () => Guard(OpenChatInBrowserAsync);
+            _chat.ConnectionLost += () =>
+            {
+                ApplyObservation(new EngineUnavailable(DateTimeOffset.UtcNow, "Local chat disconnected.", RepairNeeded: false));
+            };
+        }
+        _screen = Screen.Chat;
+        UpdateNavigation();
+        _content.Padding = new Padding(LogicalToDeviceUnits(24), LogicalToDeviceUnits(20), LogicalToDeviceUnits(24), LogicalToDeviceUnits(16));
+        if (_chat.Parent != _content)
+        {
+            _content.Controls.Clear();
+            _content.Controls.Add(_chat);
+        }
+        AcceptButton = null;
+        _refreshTimer.Start();
+        return _chat;
+    }
+
+    private async Task OpenChatInBrowserAsync()
+    {
+        if (IsBusy || _probeInFlight) return;
+        _chatFeedback.Text = "Checking local chat…";
+        _chatFeedback.Visible = true;
+        var origin = await VerifyChatAsync();
+        _chatFeedback.Visible = false;
+        if (origin is not null && !_lifetime.IsCancellationRequested)
+        {
+            _log.Append("chat", "browser", "attempted", "READINESS_CONFIRMED");
+            try
+            {
+                OpenExternal(origin.AbsoluteUri);
+                _log.Append("chat", "browser", "handed-off", "SHELL_REQUESTED");
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+            {
+                _log.Append("chat", "browser", "failed", "BROWSER_LAUNCH_FAILED");
+                if (_screen == Screen.Chat)
+                {
+                    _chatFeedback.Text = "Windows could not open the browser. Try chat in this window.";
+                    _chatFeedback.Visible = true;
+                    _chat?.ShowStatus(_chatFeedback.Text, canRetry: true);
+                }
+                else
+                    _homeDetail.Text = "Windows could not open your browser. Check your default browser and try again.";
+            }
+        }
+        else if (_screen == Screen.Chat)
+        {
+            _chatFeedback.Text = "Chat is unavailable. Check Home for the next step.";
+            _chatFeedback.Visible = true;
+            _chat?.ShowUnavailable();
+        }
+    }
+
+    /// <summary>Both chat destinations require the same fresh engine evidence.</summary>
+    private async Task<Uri?> VerifyChatAsync()
     {
         var decision = ChatGate.BeforeOpen(_home, DateTimeOffset.UtcNow);
         var operation = BeginOperation("open-chat");
@@ -606,15 +771,16 @@ public sealed class MainForm : Form
         }
         finally { EndOperation(); }
 
-        if (ChatGate.CanOpen(_home, DateTimeOffset.UtcNow))
+        var origin = ChatWorkspacePolicy.QualifiedOrigin(_home, DateTimeOffset.UtcNow);
+        if (origin is not null)
         {
-            _log.Append("chat", "open-chat", "opened", "READY");
-            OpenExternal(_home.Qualified!.ChatUrl);
+            _log.Append("chat", "readiness", "confirmed", "READY");
         }
         else
         {
-            _log.Append("chat", "open-chat", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
+            _log.Append("chat", "readiness", "refused", _home.Latest?.Reason ?? _home.Kind.ToString());
         }
+        return origin;
     }
 
     private async Task StartAsync()
@@ -672,18 +838,15 @@ public sealed class MainForm : Form
 
     private async Task RepairAsync()
     {
-        var answer = MessageBox.Show(
+        if (!await AskAsync("Repair AFK AI?",
             "Repair re-runs AFK AI's setup steps: it re-checks this PC, re-downloads the chat model if it is missing, " +
             "and recreates AFK AI's own services.\n\nYour chats, accounts and settings are kept. Nothing outside AFK AI is removed.\n\nRepair now?",
-            "Repair AFK AI", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
-        if (answer != DialogResult.Yes) return;
+            "Repair AFK AI")) return;
         var integrity = await (_integrity ??= Task.Run(() => InstallationIntegrity.Verify(_paths.ProgramRoot)));
         if (!integrity.Intact)
         {
-            MessageBox.Show(
-                $"{integrity.Summary}\n\nAFK AI's program files need to be reinstalled before it can repair itself. " +
-                "Run the AFK AI installer again; your chats and settings are kept.",
-                "Repair AFK AI", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            RenderSetup();
+            ShowFailure("Reinstall AFK AI to repair it", integrity.Summary + " Run the installer again. Your chats and settings are kept.");
             return;
         }
         RenderSetup();
@@ -914,12 +1077,10 @@ public sealed class MainForm : Form
         if (context is null) return;
         if (userOverride)
         {
-            var answer = MessageBox.Show(
+            if (!await AskAsync("Change context size?",
                 $"Use {context.Value / 1024}K for {_optimizationModel}? This is your choice, " +
                 "and it may not have a successful measurement. AFK's recommendation stays separate.",
-                "Choose context", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
-            if (answer != DialogResult.Yes) return;
+                "Apply my choice")) return;
         }
         var result = await RunUtilityAsync(
             _controller.UtilityApplyContext(_optimizationModel, context.Value, userOverride),
@@ -943,10 +1104,7 @@ public sealed class MainForm : Form
         _headline.Text = _state.SetupCompleted ? "Setup & repair" : "Let’s get this PC ready";
         _headline.Font = Theme.Display(28, FontStyle.Bold);
         _headline.ForeColor = Theme.PrimaryText;
-        _subtitle.Text = "AFK AI checks Windows, virtualization, WSL, Docker, and your hardware before it downloads anything large.";
-        _subtitle.Font = Theme.Font(11);
-        _subtitle.ForeColor = Theme.SecondaryText;
-        _subtitle.Margin = new Padding(3, 8, 0, 0);
+        FitSetupText();
 
         _status.AccessibleName = "Prerequisite status";
         _status.BackColor = Theme.Surface;
@@ -961,6 +1119,7 @@ public sealed class MainForm : Form
 
         _setupMessage.Font = Theme.Font(11);
         _setupMessage.ForeColor = Theme.PrimaryText;
+        _setupStage.Visible = false;
         _setupMessage.Text = "Checking this PC…";
         _setupStage.Font = Theme.Font(10);
         _setupStage.ForeColor = Theme.SecondaryText;
@@ -969,37 +1128,23 @@ public sealed class MainForm : Form
         _progress.Text = "Waiting for the prerequisite check…";
         _setupDownload.Visible = false;
 
-        var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 22) };
+        var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 12) };
+        header.Controls.Add(Section("THIS PC    /    SETUP & REPAIR"));
         header.Controls.Add(_headline);
-        header.Controls.Add(_subtitle);
         var statusSurface = new SurfacePanel { Dock = DockStyle.Fill, Padding = new Padding(18, 12, 18, 12) };
         statusSurface.Controls.Add(_status);
-        var statusHost = new Panel { Dock = DockStyle.Top, Height = 234, Padding = new Padding(0, 0, 0, 22) };
+        var statusHost = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(234), Padding = new Padding(0, 0, 0, 22) };
         statusHost.Controls.Add(statusSurface);
         var messageHost = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 0, 0, 10) };
         messageHost.Controls.Add(_setupMessage);
         messageHost.Controls.Add(_setupStage);
-        var progressHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 6, 0, 16) };
+        var progressHost = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(226), Padding = new Padding(0, 6, 0, 16) };
         progressHost.Controls.Add(_setupLogSurface);
         progressHost.Controls.Add(_setupDownload);
         SetSetupDetails(false);
-        // The next step sits right under the message that explains it.
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 8, 0, 6) };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 16) };
         actions.Controls.Add(_primary);
         actions.Controls.Add(_retry);
-        var exploreModels = Theme.Button("Models for this PC");
-        exploreModels.AccessibleName = "Explore models for this PC";
-        exploreModels.Click += (_, _) => Guard(async () =>
-        {
-            if (IsBusy) return;
-            RenderModels();
-            await RefreshModelsAsync();
-        });
-        actions.Controls.Add(exploreModels);
-        var diagnostics = Theme.Button("Diagnostics");
-        diagnostics.AccessibleName = "Open diagnostics";
-        diagnostics.Click += (_, _) => Guard(OpenDiagnosticsAsync);
-        actions.Controls.Add(diagnostics);
 
         var detailsToggle = new Panel { Dock = DockStyle.Top, Height = 34 };
         detailsToggle.Controls.Add(_progressLabel);
@@ -1008,17 +1153,28 @@ public sealed class MainForm : Form
         // Docked top controls stack in reverse order of adding.
         _content.Controls.Add(progressHost);
         _content.Controls.Add(detailsToggle);
+        _content.Controls.Add(statusHost);
         _content.Controls.Add(actions);
         _content.Controls.Add(messageHost);
-        _content.Controls.Add(statusHost);
         _content.Controls.Add(header);
         AcceptButton = _primary;
+    }
+
+    private void FitSetupText()
+    {
+        var available = _content.ClientSize.Width - _content.Padding.Horizontal - _headline.Margin.Horizontal;
+        _headline.MaximumSize = new Size(Math.Clamp(available, 1, LogicalToDeviceUnits(720)), 0);
+        var bodyWidth = Math.Clamp(available, 1, LogicalToDeviceUnits(600));
+        _setupMessage.MaximumSize = new Size(bodyWidth, 0);
+        _setupStage.MaximumSize = _setupMessage.MaximumSize;
     }
 
     /// <summary>The engine's full log is one click away; it opens by itself while setup runs.</summary>
     private void SetSetupDetails(bool visible)
     {
         _setupLogSurface.Visible = visible;
+        if (_setupLogSurface.Parent is { } host)
+            host.Height = LogicalToDeviceUnits(visible ? 226 : 24);
         _progress.Visible = true;
         _progressLabel.Text = visible ? "Hide setup details" : "Show setup details";
     }
@@ -1062,8 +1218,10 @@ public sealed class MainForm : Form
             ["Windows"] = Component("platform"), ["Virtualization"] = Component("windows_virtualization"),
             ["WSL"] = Component("wsl"), ["Docker"] = Component("docker"), ["Hardware"] = "Checked during setup"
         });
+        _setupStage.Visible = false;
         _progress.Text = string.Join(Environment.NewLine, summary.UserMessage.Concat(new[] { "", $"Reason code: {summary.Code}" }));
-        _setupMessage.Text = StatusPresentation.Reflow(summary.UserMessage);
+        _setupMessage.Text = StatusPresentation.Reflow(
+            summary.UserMessage.SkipWhile(line => line == "AFK AI cannot continue yet."));
         if (summary.Overall == "READY")
         {
             _pendingAction = _state.SetupCompleted ? "repair" : "provision";
@@ -1080,9 +1238,16 @@ public sealed class MainForm : Form
             _headline.Text = "Setup needs your attention";
             return;
         }
+        if (!string.IsNullOrWhiteSpace(recovery.Explanation) && !_setupMessage.Text.Contains(recovery.Explanation, StringComparison.Ordinal))
+        {
+            _setupStage.Text = summary.Code == "PREFLIGHT-WSL-UNHEALTHY"
+                ? "Choose Repair WSL runtime to update the Windows component that runs local services."
+                : recovery.Explanation;
+            _setupStage.Visible = true;
+        }
         _pendingAction = recovery.ActionId;
         _primary.Text = recovery.Label;
-        _headline.Text = summary.Overall == "RECOVERABLE_BLOCKER" ? "One step is needed" : "Setup needs your attention";
+        _headline.Text = recovery.Headline ?? "Setup needs your attention";
     }
 
     private async Task RunPrimaryActionAsync()
@@ -1095,8 +1260,7 @@ public sealed class MainForm : Form
         catch (ArgumentOutOfRangeException) { await RefreshPreflightAsync(); return; }
         if (!recovery.Automatic)
         {
-            MessageBox.Show($"{recovery.Explanation}\n\nReason code: {_preflight.Code}\n\nOpen Diagnostics if you need help sharing this result with support.",
-                "AFK AI setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            _setupMessage.Text = $"{recovery.Explanation}  Reference: {_preflight.Code}. See Help & data for support.";
             return;
         }
         SetBusy(true, $"{recovery.Label}…");
@@ -1104,7 +1268,17 @@ public sealed class MainForm : Form
         {
             // stderr is streamed live by the runner; re-appending it here would
             // print every error line twice.
-            await _runner.RunAsync(_controller.Recovery(_preflight.Code, recovery.ActionId), AppendProcessLine, _lifetime.Token);
+            var result = await _runner.RunAsync(_controller.Recovery(_preflight.Code, recovery.ActionId), AppendProcessLine, _lifetime.Token);
+            if (RecoveryAction.AfterCommand(result.ExitCode) is { } followUp)
+            {
+                // Clear the old blocker so the next click only reads preflight.
+                _preflight = null;
+                _pendingAction = followUp.ActionId;
+                _primary.Text = followUp.Label;
+                _headline.Text = "A Windows setup step timed out";
+                _setupMessage.Text = followUp.Explanation;
+                return;
+            }
         }
         catch (Win32Exception)
         {
@@ -1125,6 +1299,7 @@ public sealed class MainForm : Form
         _progress.Clear();
         SetSetupDetails(true);
         _headline.Text = repair ? "Repairing AFK AI" : "Setting up AFK AI";
+        _setupStage.Text = "Preparing files…";
         _setupMessage.Text = "This takes a while the first time: AFK AI downloads its runtime and a model that fits this PC.";
         _setupStage.Visible = true;
         ProcessResult? result = null;
@@ -1183,7 +1358,7 @@ public sealed class MainForm : Form
         var index = 0;
         foreach (var pair in rows)
         {
-            _status.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            _status.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(38)));
             var shown = StatusPresentation.ForState(pair.Value);
             var tone = Theme.ToneColor(shown.Tone);
             var symbol = new Label { Text = shown.Symbol, AutoSize = true, ForeColor = tone, Font = Theme.Font(11, FontStyle.Bold), Anchor = AnchorStyles.Left };
@@ -1215,6 +1390,7 @@ public sealed class MainForm : Form
 
     private void SetBusy(bool busy, string? message = null)
     {
+        _checkingSetup = busy;
         _primary.Enabled = !busy;
         _retry.Enabled = !busy;
         UseWaitCursor = busy;
@@ -1255,9 +1431,13 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------ diagnostics/about
 
+    private Task GoToHelpAsync() { ShowHelp(); return Task.CompletedTask; }
+
     private async Task OpenDiagnosticsAsync()
     {
         if (IsBusy) return;
+        _reportStatus.Text = "Creating your local report…";
+        _reportStatus.Visible = true;
         var operation = BeginOperation("diagnostics");
         string file;
         try
@@ -1267,7 +1447,8 @@ public sealed class MainForm : Form
         }
         finally { EndOperation(); }
         _log.Append("diagnostics", "diagnostics", "created", "report");
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file}\"") { UseShellExecute = true });
+        _reportFile = file;
+        if (!_lifetime.IsCancellationRequested) ShowHelp();
     }
 
     private void ShowAbout()
@@ -1304,12 +1485,12 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, BackColor = Theme.Background
         };
-        links.Controls.Add(AboutLink("Source", "Open AFK AI source", () => OpenExternal(_product.Repository)));
-        links.Controls.Add(AboutLink("Support", "Open AFK AI support", () => OpenExternal(_product.SupportUrl)));
+        links.Controls.Add(AboutLink("Source website ↗", "Open AFK AI source", () => OpenExternal(_product.Repository)));
+        links.Controls.Add(AboutLink("Support website ↗", "Open AFK AI support", () => OpenExternal(_product.SupportUrl)));
         var notices = Path.Combine(_paths.ProgramRoot, "THIRD-PARTY-NOTICES.txt");
         if (File.Exists(notices))
             links.Controls.Add(AboutLink("Licences / third-party notices", "Open AFK AI licences and third-party notices", () =>
-                Process.Start(new ProcessStartInfo(notices) { UseShellExecute = true })));
+                ShowDocument("Third-party notices", notices)));
 
         // Docked top controls stack in reverse order of adding.
         _content.Controls.Add(links);

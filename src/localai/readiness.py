@@ -39,6 +39,7 @@ chat is still the right place to send someone who needs to create that account.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -115,6 +116,7 @@ NEXT_ACTION: dict[str, str] = {
     "MODEL_MISSING": "repair",
     "BACKEND_CANNOT_REACH_OLLAMA": "diagnostics",
     "INFERENCE_FAILED": "diagnostics",
+    "INFERENCE_MEMORY_PRESSURE": "diagnostics",
     "STATUS_ERROR": "diagnostics",
 }
 
@@ -443,12 +445,37 @@ def probe_backend_reaches_model(
     return False, f"chat backend check failed (exit {result.code})"
 
 
+@dataclass(frozen=True)
+class InferenceProbe:
+    passed: bool
+    detail: str
+    memory_pressure: bool = False
+
+
+def _reports_insufficient_memory(status: int, body: str) -> bool:
+    if status != 500 or len(body) > 4096:
+        return False
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, RecursionError):
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, str):
+        return False
+    message = error.strip().casefold()
+    size = r"[0-9]+(?:\.[0-9]+)? (?:[kmgtpe]ib|b)"
+    return message == "out of memory" or re.fullmatch(
+        rf"model requires more system memory \({size}\) than is available \({size}\)",
+        message,
+    ) is not None
+
+
 def probe_tiny_inference(
     model: str,
     *,
     poster: InferencePoster | None = None,
     timeout_sec: float = 90.0,
-) -> tuple[bool, str]:
+) -> InferenceProbe:
     """Generate a handful of tokens. This is what makes READY mean something."""
     post = poster or _post_json
     try:
@@ -463,15 +490,24 @@ def probe_tiny_inference(
             timeout_sec=timeout_sec,
         )
     except OSError as error:
-        return False, f"inference did not run ({type(error).__name__})"
+        return InferenceProbe(False, f"inference did not run ({type(error).__name__})")
     if status != 200:
-        return False, f"inference failed with HTTP {status}"
+        if _reports_insufficient_memory(status, body):
+            return InferenceProbe(
+                False, "Ollama reported insufficient memory", memory_pressure=True
+            )
+        return InferenceProbe(False, f"inference failed with HTTP {status}")
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
-        return False, "inference returned an unreadable response"
+        return InferenceProbe(False, "inference returned an unreadable response")
     if not isinstance(payload, dict):
-        return False, "inference returned an unexpected response"
+        return InferenceProbe(False, "inference returned an unexpected response")
+    response_model = payload.get("model")
+    if not isinstance(response_model, str) or response_model.removesuffix(
+        ":latest"
+    ) != model.removesuffix(":latest"):
+        return InferenceProbe(False, "inference did not identify the selected model")
 
     # Success is "the model generated tokens", not "the model produced visible
     # prose". The shipped default is a thinking model: asked for 8 tokens it
@@ -486,7 +522,7 @@ def probe_tiny_inference(
     )
     if payload.get("done") is not True or tokens <= 0:
         reason = str(payload.get("done_reason") or "no tokens generated")[:40]
-        return False, f"inference produced nothing ({reason})"
+        return InferenceProbe(False, f"inference produced nothing ({reason})")
 
     text = payload.get("response")
     thinking = payload.get("thinking")
@@ -498,7 +534,7 @@ def probe_tiny_inference(
         shape = "tokens"
     # Only the SHAPE of the answer is reported: the generated text itself is
     # never copied into status or diagnostics.
-    return True, f"inference ok ({tokens} tokens, {shape})"
+    return InferenceProbe(True, f"inference ok ({tokens} tokens, {shape})")
 
 
 def _set(status: ProductStatus, state: str, reason: str, message: str) -> ProductStatus:
@@ -702,15 +738,25 @@ def _collect(
             "no model to answer with.",
         )
 
-    ok, inference_detail = probe_tiny_inference(model, poster=inference)
-    status.inference = INFERENCE_PASSED if ok else INFERENCE_FAILED
-    status.inference_detail = inference_detail
+    result = probe_tiny_inference(model, poster=inference)
+    status.inference = INFERENCE_PASSED if result.passed else INFERENCE_FAILED
+    status.inference_detail = result.detail
     status.services.append(
         ServiceStatus(
-            "Inference", SERVICE_READY if ok else SERVICE_FAILED, inference_detail
+            "Inference",
+            SERVICE_READY if result.passed else SERVICE_FAILED,
+            result.detail,
         )
     )
-    if not ok:
+    if result.memory_pressure:
+        return _set(
+            status,
+            DEGRADED,
+            "INFERENCE_MEMORY_PRESSURE",
+            "Ollama reported too little memory to load this model. Close other apps "
+            "or choose a smaller installed model in Models & fit, then check again.",
+        )
+    if not result.passed:
         return _set(
             status,
             DEGRADED,

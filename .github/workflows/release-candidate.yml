@@ -82,12 +82,27 @@ jobs:
             -ExpectedSha256 '${{ steps.build.outputs.sha256 }}' `
             -ReportPath ./build/lifecycle-report.json
 
+      # The two steps above use compiled test identities or a first install. This one
+      # upgrades the file people downloaded to the exact file built here.
+      - name: Qualify upgrade from the published release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.0-rc1 --repo $env:GITHUB_REPOSITORY --pattern 'AFKLocalAISetup-0.2.0-rc1-x64.exe' --dir ./build/published
+          if ($LASTEXITCODE -ne 0) { throw 'The published installer could not be downloaded.' }
+          ./scripts/Test-PublicUpgrade.ps1 `
+            -PublicInstaller ./build/published/AFKLocalAISetup-0.2.0-rc1-x64.exe `
+            -InstallerPath '${{ steps.build.outputs.installer }}' `
+            -ExpectedSha256 '${{ steps.build.outputs.sha256 }}' `
+            -ReportPath ./build/public-upgrade-report.json
+
       - name: Stage certified bytes and evidence without modification
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path ./build/candidate-bundle/evidence -Force | Out-Null
           Copy-Item ./dist/*.exe, ./dist/*.sha256.txt, ./dist/*.payload-manifest.json -Destination ./build/candidate-bundle
-          Copy-Item ./build/lifecycle-report.json, ./build/lifecycle-upgrade-report.json -Destination ./build/candidate-bundle
+          Copy-Item ./build/lifecycle-report.json, ./build/lifecycle-upgrade-report.json, ./build/public-upgrade-report.json -Destination ./build/candidate-bundle
           Copy-Item ./build/lifecycle -Destination ./build/candidate-bundle/evidence/lifecycle -Recurse
 
       - name: Upload certified release candidate

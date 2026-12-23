@@ -79,6 +79,11 @@ def _parser() -> argparse.ArgumentParser:
     status.add_argument("--json", action="store_true")
     status.add_argument("--liveness", action="store_true")
 
+    sub.add_parser("chat-identity", parents=[roots])
+    chat_stream = sub.add_parser("chat-stream", parents=[roots])
+    chat_stream.add_argument("--container", required=True)
+    chat_stream.add_argument("--epoch", required=True)
+
     for name in ("start", "stop", "runtime-info", "aliases"):
         sub.add_parser(name, parents=[roots])
 
@@ -101,6 +106,7 @@ def _parser() -> argparse.ArgumentParser:
     utility_report.add_argument("--json", action="store_true")
     utility_report.add_argument("--context", type=int, default=8192)
     utility_report.add_argument("--enrich", action="store_true")
+    utility_report.add_argument("--enrich-configured", action="store_true")
 
     utility_optimize = sub.add_parser("utility-optimize", parents=[roots])
     utility_optimize.add_argument("--model", required=True)
@@ -162,6 +168,18 @@ def main(argv: Sequence[str]) -> int:
             _print(refused.to_json())
         return EXIT_REFUSED
 
+    if command in {"chat-identity", "chat-stream"}:
+        from localai.chat_binding import ChatBinding, discover_binding, run_bound_stream
+
+        if command == "chat-stream":
+            requested = ChatBinding(args.container, args.epoch)
+            return run_bound_stream(layout.program_root, requested)
+        binding = discover_binding(layout.program_root)
+        if binding is None:
+            return EXIT_REFUSED
+        _print(json.dumps({"container": binding.container, "epoch": binding.epoch}))
+        return EXIT_OK
+
     if command == "status":
         snapshot = readiness.collect_product_status(
             program_root=layout.program_root,
@@ -206,7 +224,10 @@ def main(argv: Sequence[str]) -> int:
 
         try:
             report = product_utility_ollama.collect_local_report(
-                configured_model(layout), context=args.context, enrich=args.enrich
+                configured_model(layout),
+                context=args.context,
+                enrich=args.enrich,
+                enrich_configured=args.enrich_configured,
             )
             report["selection"] = read_utility_selection(layout)
         except ValueError as error:
