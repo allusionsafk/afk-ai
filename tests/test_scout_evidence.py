@@ -446,6 +446,48 @@ def test_prepare_pulls_the_quant_that_supplied_its_byte_evidence(monkeypatch) ->
     assert not any("SKIPPED" in line for line in logged)
 
 
+@pytest.mark.parametrize(
+    ("name", "vram", "expected"),
+    [
+        ("Model-35B-A3B-GGUF", 12, True),  # MoE, spills into main memory
+        ("Model-35B-A3B-GGUF", 48, False),  # MoE, fits in VRAM
+        ("Model-35B-GGUF", 12, False),  # dense, not measured
+    ],
+)
+def test_only_a_spilled_moe_model_gets_the_larger_prompt_batch(
+    monkeypatch, tmp_path, name: str, vram: int, expected: bool
+) -> None:
+    from localai.ops import CommandResult
+
+    monkeypatch.setattr(
+        model_scout, "fetch_hf_tree", lambda repo: [_file("m-Q4_K_M.gguf", 20 * GIB)]
+    )
+    monkeypatch.setattr(model_scout, "fetch_hf_config", lambda repo: _config())
+    monkeypatch.setattr(model_scout, "repo_path", lambda file: tmp_path / file)
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "1")
+    monkeypatch.setattr(
+        model_scout,
+        "run_ollama",
+        lambda args, **kw: CommandResult(
+            tuple(args), 0 if args[0] == "pull" else 1, "", "stop after the Modelfile"
+        ),
+    )
+    model_scout.prepare_pick(
+        model_scout.parse_model(f"owner/{name}"),
+        budget=model_scout.Budget(64, vram, 200),
+        state={"prepared": [], "seen": []},
+        say=lambda line: None,
+        log=[],
+        no_pull=False,
+        stream=False,
+        now=datetime(2026, 12, 22),
+        probe_timeout_sec=5,
+    )
+    (modelfile,) = tmp_path.glob("*.Modelfile")
+    content = modelfile.read_text(encoding="ascii")
+    assert ("PARAMETER num_batch 2048\n" in content) is expected
+
+
 def test_prepare_invalid_repo_cannot_enter_download_fallback(monkeypatch) -> None:
     monkeypatch.setattr(
         model_scout, "urlopen", lambda *a, **kw: pytest.fail("request sent")
