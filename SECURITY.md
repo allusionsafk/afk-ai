@@ -48,7 +48,8 @@ documents.
 ## Version scope
 
 The current public prerelease is `v0.2.0-rc1`, distributed as an EXE with a
-published SHA-256 sidecar. `v0.1.7rc1` is the historical CMD candidate.
+published SHA-256 sidecar. `v0.2.0-rc2` is a newer prerelease for testers,
+available on GitHub only. `v0.1.7rc1` is the historical CMD candidate.
 Development on `master` can move ahead of the published installer, so every
 report should identify the exact installer hash, tag, or commit tested.
 
