@@ -20,6 +20,10 @@ pull requests can contain later work that is absent from those bytes. See the
 [candidate notes](docs/releases/0.2.0-rc1.md) and
 [install, upgrade, and uninstall contract](docs/install-upgrade-uninstall.md).
 
+A newer prerelease for testers, [v0.2.0-rc2](https://github.com/allusionsafk/afk-ai/releases/tag/v0.2.0-rc2),
+is on GitHub only. The website still offers rc1. See the
+[rc2 notes](docs/releases/0.2.0-rc2.md) for what changed and what is not yet proven.
+
 ## At a glance
 
 | | |

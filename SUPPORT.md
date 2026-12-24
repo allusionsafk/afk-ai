@@ -5,6 +5,9 @@ The current public AFK AI prerelease is `0.2.0-rc1`, distributed as
 published installer; always report the exact version, tag, branch, or commit
 you tested. See the [release record](docs/releases/0.2.0-rc1.md) for its hash.
 
+Testers may have the newer [v0.2.0-rc2](https://github.com/allusionsafk/afk-ai/releases/tag/v0.2.0-rc2)
+from GitHub instead. Its [notes](docs/releases/0.2.0-rc2.md) give its hash.
+
 Support is focused on reproducible Windows installation, runtime, chat, model,
 and hardware problems.
 
@@ -28,7 +31,7 @@ requests.
 
 Use the **Installation / setup problem** issue form.
 
-Before reporting a `0.2.0-rc1` setup problem, launch AFK LocalAI
+Before reporting a `0.2.0-rc1` or `0.2.0-rc2` setup problem, launch AFK LocalAI
 again. A partial setup should return to its saved checkpoint and recheck the live
 machine. If Windows requested a restart, restart before choosing **Try again**.
 

@@ -12,6 +12,7 @@ reports belong in [SECURITY.md](../SECURITY.md).
 | Document | Purpose |
 |---|---|
 | [Prerelease 0.2.0-rc1](releases/0.2.0-rc1.md) | Published EXE identity, qualification status, and known limitations |
+| [Tester prerelease 0.2.0-rc2](releases/0.2.0-rc2.md) | GitHub-only EXE identity, changes since rc1, and checks still missing |
 | [Beta 0.1.7rc1](releases/0.1.7rc1.md) | Historical CMD candidate |
 | [Installer guide](../installer/README.md) | Bootstrap and installer architecture |
 | [Virtualization and Docker preflight](design/virtualization-docker-preflight.md) | Reviewed first-run classification and recovery contract |
