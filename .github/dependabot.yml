@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # A new version has to be public for a week first, so a hijacked release has time to be caught.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: nuget
+    directories:
+      - /src/*
+      - /tests/*
+    schedule:
+      interval: monthly
+    # A new version has to be public for a week first, so a hijacked release has time to be caught.
+    cooldown:
+      default-days: 7
+    groups:
+      nuget:
+        patterns: ["*"]
