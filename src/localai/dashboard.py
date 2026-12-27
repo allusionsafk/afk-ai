@@ -25,6 +25,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -598,9 +599,15 @@ def collect_runtime() -> dict[str, Any]:
     return info
 
 
-def create_app() -> FastAPI:
-    """Create the localai dashboard app."""
+def create_app(host: str = "127.0.0.1") -> FastAPI:
+    """Create the localai dashboard app. ``host`` is the address it is served on."""
     app = FastAPI(title="localai dashboard", version=_app_version())
+    # Binding to loopback is not enough: a web page can point its own name at
+    # 127.0.0.1 (DNS rebinding) and then call these endpoints as same-origin,
+    # confirmed=true included. Its Host header still carries that name.
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", host]
+    )
     static_root = files("localai").joinpath("static")
     app.mount("/static", StaticFiles(directory=str(static_root)), name="static")
 
@@ -766,7 +773,7 @@ def serve_dashboard(
         open_browser = True
     if open_browser:
         webbrowser.open(f"http://{host}:{port}")
-    uvicorn.run(create_app(), host=host, port=port, log_level="info")
+    uvicorn.run(create_app(host), host=host, port=port, log_level="info")
 
 
 def _say(message: str) -> None:
@@ -832,7 +839,7 @@ def _run_window(host: str, port: int) -> bool:
     # (e.g. a WinNAT-reserved range that raises WinError 10013 on bind).
     port = _bindable_port(host, port)
     server = uvicorn.Server(
-        uvicorn.Config(create_app(), host=host, port=port, log_level="warning")
+        uvicorn.Config(create_app(host), host=host, port=port, log_level="warning")
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
