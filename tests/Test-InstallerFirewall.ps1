@@ -238,7 +238,35 @@ Assert-True 'a dry run changes no firewall and claims nothing' ($null -eq $dryRu
 $plan = [IO.File]::ReadAllText($installer).Split([string[]]@('$Phases = @('), [StringSplitOptions]::None)[1]
 Assert-True 'protection precedes runtime setup' ($plan -match "(?s)Name = 'secure'.*Name = 'runtime'.*Name = 'ollama-docker'.*Name = 'pulls'")
 Assert-True 'resume never trusts a previous protection check' ($script:InstallerAlwaysRunPhases -contains 'secure')
-Assert-True 'binding requires fresh adapter evidence' ($plan.Length -gt 0 -and [IO.File]::ReadAllText($installer) -match '(?s)function Invoke-PhaseOllamaDocker.*?Get-AfkPhysicalAdapterAliases.*?Get-AfkFirewallRuleProblems.*?throw.*?Set-OllamaHostEnv')
+
+# Exercise the real decision twice. Only the adapter inventory changes between
+# secure and provisioning. Never launch the installer or persist host settings.
+$ollamaAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-PhaseOllamaDocker' }, $true)
+function Test-BindingGate([bool]$AddAdapter) {
+  . ([scriptblock]::Create($ollamaAst.Extent.Text))
+  $State = @{ intent = @() }
+  $fixture = @{ Aliases = @('Ethernet', 'Wi-Fi'); Binds = 0 }
+  function Get-AfkPhysicalAdapterAliases { return $fixture.Aliases }
+  function Install-WithWinget { param($Id) }
+  function Set-OllamaHostEnv { $fixture.Binds++ }
+  function Add-OllamaUserOrigin { throw 'Unexpected web setup' }
+  function Get-Command { param($Name, $ErrorAction) return ($Name -eq 'docker.exe') }
+  function Assert-EnvironmentReady { throw 'Unexpected environment preflight' }
+
+  $failure = Invoke-Secure -ToolExit 0 -Rule (New-Rule)
+  Assert-True "secure succeeds before provisioning (add adapter: $AddAdapter)" ($null -eq $failure) "$failure"
+  if ($AddAdapter) { $fixture.Aliases += 'USB Ethernet' }
+  $failure = $null
+  try { Invoke-PhaseOllamaDocker } catch { $failure = $_.Exception.Message }
+  if ($AddAdapter) {
+    Assert-True 'uncovered adapter requires Repair' ($failure -like 'Network protection changed.*Repair*') "$failure"
+    Assert-True 'uncovered adapter prevents any binding' ($fixture.Binds -eq 0) "calls: $($fixture.Binds)"
+  } else {
+    Assert-True 'unchanged adapters allow exactly one binding' ($null -eq $failure -and $fixture.Binds -eq 1) "$failure"
+  }
+}
+Test-BindingGate -AddAdapter $false
+Test-BindingGate -AddAdapter $true
 Write-Host '-- no unverified security claims' -ForegroundColor Cyan
 $setupText = [IO.File]::ReadAllText($installer)
 foreach ($claim in @('loopback[- ]only', 'no LAN exposure', 'bind to loopback', 'firewall hardening skipped', 'pwsh\.exe')) {
