@@ -18,7 +18,7 @@
     <Company>AFK</Company>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" GeneratePathProperty="true" PrivateAssets="buildTransitive" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" GeneratePathProperty="true" PrivateAssets="buildTransitive" />
     <EmbeddedResource Include="Assets\afk-ai.ico" />
     <EmbeddedResource Include="Assets\local-compute.png;Assets\local-chat.png" />
     <Content Include="..\..\installer\version.json" Link="version.json" CopyToOutputDirectory="PreserveNewest" />
